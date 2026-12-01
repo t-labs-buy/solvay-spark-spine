@@ -118,13 +118,26 @@ def test_every_example_on_the_page_returns_rows():
         assert r["rows"], f"example returns nothing: {ex['title']}"
 
 
+def _signed_in(client):
+    """The /api routes need a signed-in account. This one exists only in the
+    middleware's lookup, so no account is written to any database."""
+    from backend.auth import middleware, sessions
+
+    user = {"id": 990001, "username": "neo4j-test", "role": "admin", "active": True,
+            "session_version": 1, "created_at": None, "last_login_at": None,
+            "last_seen_at": None, "must_change_password": False}
+    middleware._load = lambda uid: user if uid == user["id"] else None
+    client.cookies.set(sessions.COOKIE, sessions.make_token(user["id"], user["session_version"]))
+    return client
+
+
 def test_the_endpoint_reports_a_refused_write_and_a_syntax_error_as_400():
     _live()
     from fastapi.testclient import TestClient
 
     from backend.api import app
 
-    c = TestClient(app.app)
+    c = _signed_in(TestClient(app.app))
     r = c.post("/api/graph/cypher", json={"query": "CREATE (x:Hack)"})
     assert r.status_code == 400 and "AccessMode" in r.json()["detail"]["code"]
     r = c.post("/api/graph/cypher", json={"query": "MATCH (n RETURN n"})
@@ -246,8 +259,8 @@ def test_the_view_is_offered_every_sample_question_once():
     from backend.graph import kg_nl2cypher as nl
 
     qs = [q for g in nl.QUESTIONS for q in g["questions"]]
-    assert len(qs) == 28 and len(set(qs)) == len(qs)
-    served = TestClient(app.app).get("/api/graph/neo4j/status").json()["questions"]
+    assert len(qs) == 29 and len(set(qs)) == len(qs)
+    served = _signed_in(TestClient(app.app)).get("/api/graph/neo4j/status").json()["questions"]
     assert served == nl.QUESTIONS
 
 

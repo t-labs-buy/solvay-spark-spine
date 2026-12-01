@@ -21,3 +21,6 @@ hindsight-venv/
 
 # Locust, kept out of the app venv (loadtest/README.md)
 .venv-loadtest/
+
+# Client RFP: keep local, the repo is public
+docs/RFP-SPARK.pdf

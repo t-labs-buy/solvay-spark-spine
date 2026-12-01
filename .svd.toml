@@ -1,0 +1,19 @@
+# Secure Vibe Delivery settings for this project.
+
+# backend/tests use nose-style setup()/teardown(), which pytest 8 doesn't call, so pytest would run
+# them against the real DATABASE_URL. This script runs each file the way it's meant to be run, in a
+# sandbox database it creates and drops, with the Claude and Langfuse keys blanked.
+[[functional.suite]]
+name = "backend tests (scripts/test_coverage_safe.sh)"
+command = "scripts/test_coverage_safe.sh 70"
+coverage = ".svd/functional/coverage.json"
+timeout = 3600
+
+[performance]
+# Reads only LOADTEST_PASSWORD from .env, then loads loadtest/locustfile.py with its loadtest-* guard.
+locustfile = "loadtest/svd_locustfile.py"
+env = { LOADTEST_LLM = "0", LOADTEST_HEAVY = "0" }   # never call Claude during the load test
+
+[security]
+# A GitHub Advanced Security licence covers this repository, so CodeQL may analyse it.
+codeql = true

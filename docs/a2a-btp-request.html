@@ -1750,6 +1750,7 @@
           <span><strong>For</strong> — whoever owns the BTP subaccount, or builds the calling app</span>
           <span><strong>Needs first</strong> — access to the BTP cockpit for that subaccount</span>
           <span><strong>Agent</strong> — <a href="https://solvay-sparkai.ivolve.cloud/.well-known/agent-card.json">solvay-sparkai.ivolve.cloud</a></span>
+          <span><strong>New to BTP?</strong> — <a href="xsuaa-explained.html">XSUAA, xsappname and xs-security.json, explained</a></span>
         </div>
       </header>
 
@@ -1834,6 +1835,13 @@
                 second appears inside every pass XSUAA issues. The client
                 secret stays inside BTP, and the Copilot server never sees it.
               </p>
+            </div>
+            <div class="why">
+              <span class="label">New to XSUAA?</span>
+              <a href="xsuaa-explained.html">XSUAA, xsappname and
+              xs-security.json, explained</a> starts from zero. It explains
+              each word, shows the whole pipeline in a diagram, and lists the
+              steps in plain English.
             </div>
           </section>
 
@@ -2038,6 +2046,11 @@ python3 -c 'import sys,json,base64; p=sys.argv[1].split(".")[1]; d=json.loads(ba
               <strong>Reusing this page:</strong> the full design, the settings
               reference and the message format are in <code>docs/a2a.md</code>
               in the solvay-spark-spine repository.
+            </p>
+            <p>
+              <strong>For a beginner's explanation:</strong> see
+              <a href="xsuaa-explained.html">XSUAA, xsappname and
+              xs-security.json, explained</a>.
             </p>
           </footer>
         </div>

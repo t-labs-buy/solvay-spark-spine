@@ -58,3 +58,9 @@ weasyprint
 python-docx
 # Cypher over the knowledge graph's Neo4j copy (kg_neo4j_load.py, compose.neo4j.yml)
 neo4j>=5.20
+
+# rollout/a2a.py: the Fit-Gap Copilot as an A2A agent (Agent Card + JSON-RPC),
+# mounted only when A2A_ENABLED is set. PyJWT checks the XSUAA bearer tokens
+# A2A callers send (backend/auth/bearer.py); [crypto] is for RS256.
+a2a-sdk[http-server]
+pyjwt[crypto]

@@ -107,6 +107,10 @@ what the first real run did before the check existed.
 Runs are kept beside the corpus in `DATABASE_URL`, and the workshop pack
 exports as Markdown or JSON from the page.
 
+Other agents can run the Copilot too, over the A2A protocol, with an XSUAA token
+instead of a session. It's off by default; [a2a.md](a2a.md) covers the settings, the
+BTP side and the message format.
+
 ## The Evidence Agent
 
 One question, both engines, and an answer that is a set of claims rather than a
@@ -247,7 +251,7 @@ corpus-only: it answers from the excerpts it retrieved and nothing else.
 **No contact details.** E-mail addresses and phone numbers are removed from
 everything the agents return: after quote verification inside the agent, and
 again on every response under `/api/evidence`, `/api/fitgap`, `/api/rollout`,
-`/api/ask` and `/api/quality`, so runs recorded before the rule existed are clean when
+`/api/ask`, `/api/quality` and the A2A endpoint `/a2a`, so runs recorded before the rule existed are clean when
 reopened or exported. Measured on the corpus: 116 e-mail addresses and 21
 phone numbers are removed, and none of the order numbers, BPML codes, dates or
 amounts that looser rules mistook for phone numbers. Ask RAG's answer streams

@@ -212,6 +212,16 @@ def get_user(conn, uid: int) -> dict | None:
     return _user(r) if r else None
 
 
+def get_user_by_username(conn, username: str) -> dict | None:
+    """The account with this username, case ignored, as sign-in matches it.
+    For callers that arrive with a token naming a person rather than a
+    cookie (backend/auth/bearer.py)."""
+    create_schema(conn)
+    r = conn.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE lower(username) = lower(%s)",
+                     ((username or "").strip(),)).fetchone()
+    return _user(r) if r else None
+
+
 def authenticate(conn, username: str, password: str) -> dict | None:
     """The account, if the username and password match an active one.
 

@@ -19,7 +19,9 @@ from . import contact
 PREFIXES = ("/api/evidence", "/api/fitgap", "/api/rollout",
             # Ask RAG, its history and its scores, and the Quality workspace,
             # which shows questions, answers and excerpts from both.
-            "/api/ask", "/api/quality")
+            "/api/ask", "/api/quality",
+            # The Fit-Gap Copilot as other agents call it (rollout/a2a.py).
+            "/a2a")
 _TEXTUAL = (b"application/json", b"text/event-stream", b"text/markdown", b"text/plain",
             b"text/csv")
 
@@ -38,13 +40,21 @@ class RedactContactDetails:
 
         start: dict | None = None
         textual = False
+        events = False
+        # For an event stream, the tail of the last chunk that does not yet end
+        # an event. Redacting chunk by chunk would miss an address that a
+        # chunk boundary cuts in two, so text is held until its event is whole.
+        # (Held, not delayed: a well-behaved stream ends every chunk on an
+        # event boundary, and then nothing is held at all.)
+        carry = b""
 
         async def wrapped(message):
-            nonlocal start, textual
+            nonlocal start, textual, events, carry
             if message["type"] == "http.response.start":
                 headers = dict(message.get("headers") or [])
                 ctype = headers.get(b"content-type", b"").split(b";")[0].strip()
                 textual = ctype in _TEXTUAL
+                events = ctype == b"text/event-stream"
                 if not textual:
                     await send(message)
                     return
@@ -53,6 +63,12 @@ class RedactContactDetails:
             if message["type"] == "http.response.body" and textual:
                 body = message.get("body", b"")
                 more = message.get("more_body", False)
+                if events:
+                    body = carry + body
+                    cut = _event_end(body) if more else len(body)
+                    body, carry = body[:cut], body[cut:]
+                    if not body and more and start is None:
+                        return  # nothing whole yet; wait for the rest
                 if body:
                     body = contact.redact(body.decode("utf-8", errors="replace")).encode("utf-8")
                 if start is not None:
@@ -69,3 +85,11 @@ class RedactContactDetails:
             await send(message)
 
         await self.app(scope, receive, wrapped)
+
+
+def _event_end(buf: bytes) -> int:
+    """Where the last complete server-sent event in `buf` ends: just after
+    its blank line, in any of the line endings the format allows. 0 if no
+    event is complete yet."""
+    return max((i + len(sep) for sep in (b"\r\n\r\n", b"\n\n", b"\r\r")
+                if (i := buf.rfind(sep)) >= 0), default=0)

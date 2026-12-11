@@ -212,6 +212,14 @@ from backend.api import admin as admin_api  # noqa: E402
 
 app.include_router(admin_api.router)
 
+# The Fit-Gap Copilot for other agents, over A2A: its Agent Card and its
+# JSON-RPC endpoint (backend/agents/rollout/a2a.py). Off unless A2A_ENABLED is
+# set, and then reachable only with a bearer token (backend/auth/bearer.py).
+if os.environ.get("A2A_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+    from backend.agents.rollout import a2a as rollout_a2a  # noqa: E402
+
+    rollout_a2a.mount(app)
+
 
 def _ensure_run_tables() -> None:
     from backend.agents.evidence import store as ev_store

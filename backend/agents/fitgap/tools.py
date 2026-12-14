@@ -23,6 +23,7 @@ from backend.graph import knowledge_graph  # noqa: E402
 from backend.rag import rag  # noqa: E402
 from backend.core import uploads  # noqa: E402
 from backend.agents.guardrails import web  # noqa: E402
+from backend.integrations import a2a_agents  # noqa: E402
 
 from . import bpml  # noqa: E402
 
@@ -687,7 +688,7 @@ def definitions(mode: str = "A", has_uploads: bool = False) -> list[dict]:
 # distinction that makes a trace's retrieval countable. The two exceptions
 # neither search nor read a corpus: `list_sources` reports what is attached to
 # the session, and `compare_entities` computes over two graphs already loaded.
-OBSERVATION_TYPE = {
+OBSERVATION_TYPE = a2a_agents.WithAgents({
     "web_search": "retriever",
     "get_scope": "retriever",
     "search_corpus": "retriever",
@@ -704,9 +705,10 @@ OBSERVATION_TYPE = {
     "upload_entities": "retriever",
     "list_sources": "tool",
     "compare_entities": "tool",
-}
+# Another agent over A2A (a2a_<id>): its answer is a passage, like a web page.
+}, "retriever")
 
-DISPATCH = {
+DISPATCH = a2a_agents.WithAgents({
     "get_scope": get_scope,
     "search_corpus": search_corpus,
     "search_uploads": search_uploads,
@@ -717,7 +719,8 @@ DISPATCH = {
     "graph_path": graph_path,
     # Gated in backend/agents/guardrails/web.py; only offered when switched on.
     "web_search": web.search,
-}
+# a2a_<id>: another agent, gated in backend/integrations/a2a_agents.py.
+}, a2a_agents.dispatch)
 
 
 def describe_sources(name: str, args: dict, result: dict, session: Session | None = None) -> dict:
@@ -810,6 +813,8 @@ def describe_sources(name: str, args: dict, result: dict, session: Session | Non
         return {"kind": "web", "categories": ["WEB"],
                 "label": (f"web · {', '.join(h for h in hosts if h)}" if hosts
                           else "web · nothing on the allowed sites")}
+    if a2a_agents.is_tool(name):
+        return a2a_agents.describe(name, result)
     return {"kind": "other", "label": ""}
 
 
@@ -852,4 +857,6 @@ def summarise(name: str, args: dict, result: dict) -> str:
     if name == "web_search":
         n = len(result.get("results", []))
         return f'web "{str(args.get("query", ""))[:52]}" → {n} page{"s" if n != 1 else ""}'
+    if a2a_agents.is_tool(name):
+        return a2a_agents.summarise(name, args, result)
     return ""

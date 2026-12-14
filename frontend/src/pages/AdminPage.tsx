@@ -9,6 +9,8 @@
  *    Activity  sign-ins, runs, reviews and account changes, newest first
  *    User × tool  a table of every account against every tool, heaviest
  *              account first, in runs, tokens or run time
+ *    Integrations  A2A: the Copilot's own endpoint (read-only) and the
+ *              agents it calls, each added, tested, edited or deleted here
  *
  *  Only an Admin reaches this page's data; the server refuses anyone else,
  *  and the tab is not shown to them. LLM cost is an estimate at list prices
@@ -30,14 +32,16 @@ import type { Account } from "../auth";
 import { DailyBars } from "../components/quality/charts";
 import { Empty, Kpi, MONO, Panel, RADIUS } from "../components/quality/parts";
 import { when } from "../components/RunHistoryDrawer";
+import IntegrationsView from "../components/admin/IntegrationsView";
 
-type View = "users" | "usage" | "runs" | "activity" | "matrix";
+type View = "users" | "usage" | "runs" | "activity" | "matrix" | "integrations";
 const VIEWS: { value: View; label: string }[] = [
   { value: "usage", label: "Usage" },
   { value: "runs", label: "Run history" },
   { value: "users", label: "Users" },
   { value: "activity", label: "Activity" },
   { value: "matrix", label: "User × tool" },
+  { value: "integrations", label: "Integrations" },
 ];
 
 const TOOL_LABEL: Record<UsageTool, string> = {
@@ -177,7 +181,7 @@ export default function AdminPage({ active, account, onOpenRun, canOpen = () => 
 
       {error && <Alert severity="error">{error}</Alert>}
 
-      {view !== "users" && (
+      {view !== "users" && view !== "integrations" && (
         <Stack direction="row" spacing={1.5} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
           {(view === "usage" || view === "matrix") && (
             <Select size="small" value={days} onChange={(e) => setDays(Number(e.target.value))} sx={selectSx}>
@@ -216,6 +220,7 @@ export default function AdminPage({ active, account, onOpenRun, canOpen = () => 
         <MatrixView usage={usage} period={RANGES.find((r) => r.days === days)?.label ?? ""}
                     onPickUser={(id) => { setUserId(id); choose("runs"); }} />
       )}
+      {view === "integrations" && <IntegrationsView active={active && view === "integrations"} />}
     </Box>
   );
 }

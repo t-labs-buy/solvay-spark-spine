@@ -65,7 +65,9 @@ from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import a2a_pb2 as pb
 from a2a.utils.errors import UnsupportedOperationError
 
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from backend.auth.middleware import A2A_PREFIX
+from backend.integrations import inbound
 
 log = logging.getLogger(__name__)
 
@@ -75,11 +77,11 @@ _MAX_CONTEXT = 4000
 
 
 def enabled() -> bool:
-    return os.environ.get("A2A_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    return inbound.enabled()
 
 
 def _public_url() -> str:
-    return os.environ.get("A2A_PUBLIC_URL", "").strip().rstrip("/")
+    return inbound.get("public_url").rstrip("/")
 
 
 def problems() -> list[str]:
@@ -122,7 +124,7 @@ def build_card() -> pb.AgentCard:
 
     base = _public_url()
     scope = bearer.required_scope()
-    token_url = os.environ.get("A2A_TOKEN_URL", "").strip()
+    token_url = inbound.get("token_url")
     if token_url:
         scheme = pb.SecurityScheme(oauth2_security_scheme=pb.OAuth2SecurityScheme(
             description="An XSUAA token, e.g. from a BTP Destination with OAuth2ClientCredentials "
@@ -616,6 +618,63 @@ class CopilotRequestHandler(DefaultRequestHandler):
             yield event
 
 
+# Whether mount() put the routes on the app in this process. The settings
+# can change while the app runs (Admin › Integrations), so the routes are
+# added the first time they are needed and Gate answers 404 for them while
+# the endpoint is switched off or incomplete.
+MOUNTED = False
+_mount_lock = threading.Lock()
+
+
+def live() -> bool:
+    """Switched on, with every setting the endpoint needs."""
+    return enabled() and not problems()
+
+
+def ensure(app) -> bool:
+    """Mount the routes if the endpoint is live and they are not there yet."""
+    if MOUNTED or not live():
+        return MOUNTED and live()
+    with _mount_lock:
+        return MOUNTED or mount(app)
+
+
+class Gate:
+    """ASGI middleware in front of the card and the endpoint: 404 while the
+    endpoint is off or incomplete, and the routes mounted on the first request
+    after an Admin completes the settings -- in every worker process, since
+    each one reads the same saved settings."""
+
+    def __init__(self, inner, fastapi_app):
+        self.inner = inner
+        self.fastapi_app = fastapi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path == AGENT_CARD_WELL_KNOWN_PATH or path == A2A_PREFIX or path.startswith(A2A_PREFIX + "/"):
+                if not await asyncio.to_thread(ensure, self.fastapi_app):
+                    await send({"type": "http.response.start", "status": 404,
+                                "headers": [(b"content-type", b"application/json")]})
+                    await send({"type": "http.response.body", "body": b'{"detail":"Not Found"}'})
+                    return
+        await self.inner(scope, receive, send)
+
+
+def install(app) -> None:
+    """Called once by app.py: the gate, and the routes if already live."""
+    app.add_middleware(Gate, fastapi_app=app)
+    if enabled():
+        ensure(app)
+        if not MOUNTED:
+            log.error("A2A is switched on but the A2A endpoint is NOT mounted: %s. "
+                      "See docs/a2a.md or Admin › Integrations.", "; ".join(problems()))
+
+
+async def _fresh_card(_copy: pb.AgentCard) -> pb.AgentCard:
+    return build_card()
+
+
 def mount(app) -> bool:
     """Add the card and the JSON-RPC endpoint to the FastAPI app. Called by
     app.py when A2A_ENABLED is set; otherwise neither route exists.
@@ -638,15 +697,20 @@ def mount(app) -> bool:
     )
     add_a2a_routes_to_fastapi(
         app,
-        agent_card_routes=create_agent_card_routes(card, cache_control="public, max-age=300"),
+        # Built again on every request, so a URL changed on the Admin page is
+        # what callers read next; a short max-age for the same reason.
+        agent_card_routes=create_agent_card_routes(card, card_modifier=_fresh_card,
+                                                   cache_control="public, max-age=60"),
         jsonrpc_routes=create_jsonrpc_routes(
             handler, rpc_url=A2A_PREFIX, context_builder=AccountContextBuilder(),
             # Clients built on the 0.3 SDKs (message/send, message/stream)
             # still work; BTP and Copilot Studio samples are mostly 0.3.
             enable_v0_3_compat=True),
     )
+    global MOUNTED
+    MOUNTED = True
     return True
 
 
-__all__ = ["build_card", "mount", "enabled", "problems", "CopilotExecutor",
+__all__ = ["build_card", "mount", "install", "ensure", "live", "Gate", "enabled", "problems", "CopilotExecutor",
            "CopilotRequestHandler", "Ask", "SKILL_ID"]

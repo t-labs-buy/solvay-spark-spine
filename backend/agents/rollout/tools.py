@@ -26,6 +26,7 @@ from pathlib import Path
 from backend.rag import rag  # noqa: E402
 from backend.core import uploads  # noqa: E402
 from backend.agents.guardrails import web  # noqa: E402
+from backend.integrations import a2a_agents  # noqa: E402
 from backend.agents.fitgap import bpml, tools as ftools  # noqa: E402
 
 from .schemas import (DEVIATION_TYPES, DIMENSIONS, DISPOSITIONS,  # noqa: E402
@@ -417,16 +418,16 @@ def definitions(stage: str) -> list[dict]:
 # rather than the corpus -- so it is filed under rag and its `sources` label
 # says which database. list_sources returns an inventory of what is attached,
 # which is not evidence and has no panel behind it.
-ENGINE_OF = {
+ENGINE_OF = a2a_agents.WithAgents({
     "search_corpus": "rag", "search_sap_best_practice": "rag", "get_chunk": "rag", "read_sources": "rag",
     "graph_entity": "graph", "graph_neighbors": "graph", "compare_entities": "graph",
     "get_scope": "bpml",
     "list_sources": "session",
     "web_search": "web",
-}
+}, "a2a")
 
 
-DISPATCH = {
+DISPATCH = a2a_agents.WithAgents({
     "list_sources": list_sources,
     "read_sources": read_sources,
     "compare_entities": compare_entities,
@@ -438,7 +439,8 @@ DISPATCH = {
     "graph_neighbors": ftools.graph_neighbors,
     # Gated in backend/agents/guardrails/web.py; only offered when switched on.
     "web_search": web.search,
-}
+# a2a_<id>: another agent, gated in backend/integrations/a2a_agents.py.
+}, a2a_agents.dispatch)
 
 
 def summarise(name: str, args: dict, result: dict) -> str:

@@ -81,7 +81,8 @@ def of(tool: str, args: dict, result: dict, session: ftools.Session | None = Non
     try:
         if result.get("error"):
             return None
-        if tool in RAG_TOOLS:
+        # a2a_<id>: another agent's answer, a passage like a web page.
+        if tool in RAG_TOOLS or ftools.a2a_agents.is_tool(tool):
             return _rag(tool, args, result)
         if tool in GRAPH_TOOLS:
             return _graph(tool, args, result, session)
@@ -137,7 +138,7 @@ def _rag(tool: str, args: dict, result: dict) -> dict | None:
         "kind": "rag",
         "op": tool,
         "side": str(args.get("side") or fixed.get("side") or ""),
-        "query": str(args.get("query") or args.get("chunk_id") or ""),
+        "query": str(args.get("query") or args.get("question") or args.get("chunk_id") or ""),
         "k": args.get("k"),
         "mode": filters.get("mode") or ("hybrid" if tool != "get_chunk" else "direct"),
         "filters": {k: v for k, v in filters.items() if v and k != "mode"},

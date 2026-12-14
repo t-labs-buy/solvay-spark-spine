@@ -17,6 +17,7 @@ import pydantic
 
 from backend.core import tracing
 from backend.agents.guardrails import POLICY, web
+from backend.integrations import a2a_agents
 
 from . import bpml, tools
 from .schemas import FitGapEntry, VerifiedEntry
@@ -201,7 +202,8 @@ def run_step(
         {"role": "user", "content": _user_message(step, mode, country, question, sess.categories,
                                                   sess.uploads)}
     ]
-    tool_defs = tools.definitions(mode, has_uploads=bool(sess.uploads)) + web.definitions(sess)
+    tool_defs = (tools.definitions(mode, has_uploads=bool(sess.uploads)) + web.definitions(sess)
+                 + a2a_agents.definitions(sess))
 
     calls = 0
     in_tokens = out_tokens = last_in_tokens = 0

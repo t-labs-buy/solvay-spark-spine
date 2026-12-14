@@ -46,13 +46,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 import urllib.request
 from dataclasses import dataclass
 
 from backend.auth import store
+from backend.integrations import inbound
 
 log = logging.getLogger(__name__)
 
@@ -81,17 +81,17 @@ class Outcome:
 
 
 def missing_settings() -> list[str]:
-    return [k for k in REQUIRED if not os.environ.get(k, "").strip()]
+    return [k for k in REQUIRED if not inbound.env(k)]
 
 
 def required_scope() -> str:
-    return os.environ.get("A2A_REQUIRED_SCOPE", "").strip()
+    return inbound.get("required_scope")
 
 
 def allowed_users() -> dict[tuple[str, str], str]:
     """A2A_ALLOWED_USERS as {(origin, user name lower-cased): local username}."""
     out: dict[tuple[str, str], str] = {}
-    for item in os.environ.get("A2A_ALLOWED_USERS", "").split(","):
+    for item in inbound.get("allowed_users").split(","):
         item = item.strip()
         if not item:
             continue
@@ -191,7 +191,7 @@ def verify(token: str) -> dict:
     if header.get("alg") not in ALGORITHMS:
         raise ValueError("the token is not signed with RS256")
     try:
-        key = _keys.get(os.environ["A2A_JWKS_URL"].strip(), str(header.get("kid") or ""))
+        key = _keys.get(inbound.get("jwks_url"), str(header.get("kid") or ""))
     except ValueError:
         raise
     except Exception as exc:
@@ -200,8 +200,8 @@ def verify(token: str) -> dict:
     try:
         claims = jwt.decode(
             token, key, algorithms=ALGORITHMS,
-            audience=os.environ["A2A_AUDIENCE"].strip(),
-            issuer=os.environ["A2A_ISSUER"].strip(),
+            audience=inbound.get("audience"),
+            issuer=inbound.get("issuer"),
             options={"require": ["exp", "iss", "aud"]},
             leeway=30,
         )
@@ -238,7 +238,7 @@ def resolve(header: str | None) -> Outcome:
         return Outcome(None, str(exc))
 
     client = str(claims.get("client_id") or claims.get("azp") or claims.get("cid") or "")
-    claim = os.environ.get("A2A_USER_CLAIM", "").strip() or "user_name"
+    claim = inbound.get("user_claim") or "user_name"
     person = str(claims.get(claim) or "").strip()
     if person:
         origin = str(claims.get("origin") or "").strip()
@@ -246,7 +246,7 @@ def resolve(header: str | None) -> Outcome:
         if not local:
             return _refuse(f"{origin}:{person} is not in A2A_ALLOWED_USERS", claims)
     else:
-        local = os.environ.get("A2A_SERVICE_ACCOUNT", "").strip()
+        local = inbound.get("service_account")
         if not local:
             return _refuse("client-credentials token, and A2A_SERVICE_ACCOUNT is not set", claims)
 

@@ -30,6 +30,7 @@ from backend.agents.fitgap import verifier as fverify  # noqa: E402
 from backend.agents.fitgap import memory as agent_memory  # noqa: E402
 from backend.agents.fitgap import trace  # noqa: E402
 from backend.agents.guardrails import POLICY, REFUSAL, contact, scope as scope_guard, web  # noqa: E402
+from backend.integrations import a2a_agents  # noqa: E402
 from . import independence, paths, provenance, scoring  # noqa: E402
 from .schemas import Answer, Claim, Source  # noqa: E402
 
@@ -334,7 +335,7 @@ def graph_enumerate(session: ftools.Session, node_id: str, type: str = "") -> di
     }
 
 
-DISPATCH: dict[str, Callable[..., dict]] = {
+DISPATCH: dict[str, Callable[..., dict]] = a2a_agents.WithAgents({
     "get_scope": ftools.get_scope,
     "search_corpus": search_corpus,
     "get_chunk": get_chunk,
@@ -344,15 +345,16 @@ DISPATCH: dict[str, Callable[..., dict]] = {
     "graph_enumerate": graph_enumerate,
     # Gated in backend/agents/guardrails/web.py; only offered when switched on.
     "web_search": web.search,
-}
+# a2a_<id>: another agent, gated in backend/integrations/a2a_agents.py.
+}, a2a_agents.dispatch)
 
-ENGINE_OF = {
+ENGINE_OF = a2a_agents.WithAgents({
     "search_corpus": "rag", "get_chunk": "rag",
     "graph_entity": "graph", "graph_neighbors": "graph",
     "graph_path": "graph", "graph_enumerate": "graph",
     "get_scope": "bpml",
     "web_search": "web",
-}
+}, "a2a")
 
 
 def tool_definitions() -> list[dict]:
@@ -557,7 +559,7 @@ def run(question: str, holdout: bool = False,
                               "characters": len(prompt)}}
 
     messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-    defs = tool_definitions() + web.definitions(session)
+    defs = tool_definitions() + web.definitions(session) + a2a_agents.definitions(session)
 
     calls = turns = 0
     in_tokens = out_tokens = last_in = 0

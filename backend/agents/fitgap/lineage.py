@@ -157,7 +157,8 @@ def index_calls(calls: list[dict], log: list[dict], source_index: dict | None = 
 def record_completeness(calls: list[dict]) -> tuple[str, int]:
     """"full", "partial" or "none", and how many retrieval calls kept no
     results -- so a page can say how far a run can be traced at all."""
-    missing = sum(1 for c in calls if c.get("tool") in RETRIEVAL
+    # a2a_<id>: another agent over A2A (backend/integrations/a2a_agents.py).
+    missing = sum(1 for c in calls if (c.get("tool") in RETRIEVAL or str(c.get("tool") or "").startswith("a2a_"))
                   and not (c.get("trace") or {}).get("hits") and not c.get("error"))
     return ("none" if not calls else "partial" if missing else "full"), missing
 

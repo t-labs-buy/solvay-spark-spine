@@ -1,4 +1,4 @@
-"""The Admin area's API: accounts, usage and the activity log.
+"""The Admin area's API: accounts, usage, the activity log and integration settings.
 
 Every route needs an Admin (deps.require_admin).
 
@@ -13,6 +13,7 @@ is in the Anthropic Console, and per trace in Langfuse.
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -349,3 +350,270 @@ def runs(user_id: int | None = None, tool: str = "", limit: int = 50, before: st
             "title": (r[6] or "")[:240], "seconds": round(float(r[7] or 0), 1),
             "tokens": int(r[8] or 0)} for r in rows[:limit]]
     return {"runs": out, "more": len(rows) > limit}
+
+
+# --- integrations: A2A, both directions ------------------------------------------
+# Outbound: the agents the Copilot calls (backend/integrations/a2a_agents.py),
+# one connection each, stored in integration_settings with the secret
+# encrypted and never sent back (backend/integrations/settings.py).
+# Inbound: the Copilot's own A2A endpoint (backend/agents/rollout/a2a.py),
+# its settings saved here over the A2A_* lines in .env
+# (backend/integrations/inbound.py); it goes live without a restart.
+
+_A2A_TEXT = {"name": 80, "description": 500, "card_url": 500, "token_url": 500,
+             "client_id": 300, "scope": 300, "allowed_hosts": 500}
+_A2A_NUMBERS = {"max_calls": (1, 20), "timeout": (5, 600), "max_reply_chars": (500, 100_000)}
+
+
+class A2AConnectionBody(BaseModel):
+    id: str = Field("", max_length=40)
+    name: str = Field("", max_length=80)
+    description: str = Field("", max_length=500)
+    enabled: bool = False
+    card_url: str = Field("", max_length=500)
+    token_url: str = Field("", max_length=500)
+    client_id: str = Field("", max_length=300)
+    scope: str = Field("", max_length=300)
+    allowed_hosts: str = Field("", max_length=500)
+    max_calls: int | None = None
+    timeout: int | None = None
+    max_reply_chars: int | None = None
+    # Absent: keep the stored secret. A string: replace it. clear_secret: remove it.
+    client_secret: str | None = Field(None, max_length=2000)
+    clear_secret: bool = False
+
+
+class A2ATest(BaseModel):
+    question: str = Field("", max_length=1000)
+
+
+def _connection_state(c) -> dict:
+    from backend.integrations import a2a_agents as a2
+
+    fields = {}
+    for key, (default, env) in a2.FIELDS.items():
+        src = c.source(key)
+        fields[key] = {"value": c.get(key) if src != "default" else default, "source": src,
+                       "env": env if c.id == a2.LEGACY_ID else None}
+    return {
+        "id": c.id,
+        "tool": c.tool_name,
+        "name": c.name,
+        "fields": fields,
+        "secret": {"set": bool(c.client_secret()), "source": c.source("client_secret"),
+                   "unreadable": bool(c.meta.get("secret_unreadable"))},
+        "enabled": c.enabled(),
+        "switched_on": bool(c.get("enabled")),
+        "problems": c.problems(),
+        "stored": c.stored,
+        "env_only": c.env_only(),
+        "updated_at": c.meta.get("updated_at"),
+        "updated_by": c.meta.get("updated_by", ""),
+    }
+
+
+def _inbound_state() -> dict:
+    from backend.agents.rollout import a2a as endpoint
+    from backend.auth import bearer
+    from backend.integrations import inbound
+
+    base = inbound.get("public_url").rstrip("/")
+    on = inbound.enabled()
+    m = inbound.meta()
+    return {
+        "switched_on": on,
+        # Live: the Gate lets requests through and mounts the routes on the first one.
+        "mounted": endpoint.live(),
+        "problems": endpoint.problems() if on else [],
+        "card_url": f"{base}/.well-known/agent-card.json" if base else "",
+        "endpoint": f"{base}/a2a" if base else "",
+        "scope": inbound.get("required_scope"),
+        "audience": inbound.get("audience"),
+        "token_url": inbound.get("token_url"),
+        "service_account": inbound.get("service_account"),
+        "allowed_people": len(bearer.allowed_users()),
+        "fields": {key: {"value": inbound.get(key) if key != "enabled" else on,
+                         "source": inbound.source(key), "env": env}
+                   for key, (env, _) in inbound.FIELDS.items()},
+        "updated_at": m.get("updated_at"),
+        "updated_by": m.get("updated_by", ""),
+    }
+
+
+class InboundBody(BaseModel):
+    """Blank text falls back to the A2A_* line in .env, if there is one."""
+    enabled: bool = False
+    public_url: str = Field("", max_length=300)
+    jwks_url: str = Field("", max_length=500)
+    issuer: str = Field("", max_length=500)
+    audience: str = Field("", max_length=300)
+    required_scope: str = Field("", max_length=300)
+    token_url: str = Field("", max_length=500)
+    service_account: str = Field("", max_length=150)
+    allowed_users: str = Field("", max_length=4000)
+    user_claim: str = Field("", max_length=100)
+
+
+def _inbound_values(body: InboundBody) -> dict:
+    from urllib.parse import urlsplit
+
+    values: dict = {"enabled": body.enabled}
+    for key in InboundBody.model_fields:
+        if key == "enabled":
+            continue
+        v = " ".join(getattr(body, key).split()) if key != "allowed_users" else getattr(body, key).strip()
+        if v:
+            values[key] = v
+    for key in ("jwks_url", "issuer", "token_url"):
+        if values.get(key) and urlsplit(values[key]).scheme != "https":
+            raise HTTPException(400, f"{key.replace('_', ' ')} must be an https URL")
+    if values.get("public_url"):
+        parts = urlsplit(values["public_url"])
+        local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and local)):
+            raise HTTPException(400, "public URL must be https (plain http only for localhost)")
+        if parts.path.strip("/") or parts.query:
+            raise HTTPException(400, "public URL must be the bare origin, such as https://spark.example.com")
+        values["public_url"] = f"{parts.scheme}://{parts.netloc}"
+    if values.get("allowed_users"):
+        items = [i.strip() for i in values["allowed_users"].replace("\n", ",").split(",") if i.strip()]
+        for item in items:
+            who, sep, local = item.rpartition("=")
+            origin, colon, name = who.partition(":")
+            if not (sep and colon and origin.strip() and name.strip() and local.strip()):
+                raise HTTPException(400, f"people allowed: {item!r} should look like origin:user_name=local_username")
+        values["allowed_users"] = ", ".join(items)
+    account = values.get("service_account")
+    if account:
+        user = store.get_user_by_username(store.connect(), account)
+        if not user:
+            raise HTTPException(400, f"service account: there is no account {account!r}")
+        if user["role"] == "admin":
+            raise HTTPException(400, f"service account: {account!r} is an Admin; use an ordinary account")
+    return values
+
+
+@router.put("/integrations/inbound")
+def update_inbound(body: InboundBody, admin: dict = Depends(require_admin)) -> dict:
+    from backend.auth import bearer
+    from backend.integrations import inbound, settings
+
+    values = _inbound_values(body)
+    before = inbound.get("jwks_url")
+    try:
+        settings.save(inbound.NAME, values, by=admin.get("username", ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if inbound.get("jwks_url") != before:
+        bearer.forget_keys()
+    store.log_event(admin, "a2a_inbound_updated", detail={"fields": sorted(values), "enabled": body.enabled})
+    return _inbound_state()
+
+
+def _integrations() -> dict:
+    from backend.integrations import a2a_agents as a2, settings
+
+    return {"inbound": _inbound_state(),
+            "connections": [_connection_state(c) for c in a2.connections()],
+            "can_store_secret": settings.can_store_secret(),
+            "defaults": {k: d for k, (d, _) in a2.FIELDS.items()}}
+
+
+def _values(body: A2AConnectionBody) -> dict:
+    from backend.integrations import a2a_agents as a2
+
+    values: dict = {"enabled": body.enabled}
+    for key in _A2A_TEXT:
+        v = getattr(body, key).strip()
+        if v:
+            values[key] = v
+    for key in ("card_url", "token_url"):
+        if values.get(key) and not a2._secure(values[key]):
+            raise HTTPException(400, f"{key.replace('_', ' ')} must be an https URL")
+    for key, (lo, hi) in _A2A_NUMBERS.items():
+        v = getattr(body, key)
+        if v is not None:
+            if not lo <= v <= hi:
+                raise HTTPException(400, f"{key.replace('_', ' ')} must be between {lo} and {hi}")
+            values[key] = v
+    return values
+
+
+def _store(conn_id: str, body: A2AConnectionBody, admin: dict, action: str) -> dict:
+    from backend.integrations import a2a_agents as a2, settings
+
+    values = _values(body)
+    secret = settings.KEEP
+    if body.clear_secret:
+        secret = None
+    elif body.client_secret and body.client_secret.strip():
+        secret = body.client_secret.strip()
+    try:
+        settings.save(conn_id, values, secret=secret, by=admin.get("username", ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    a2.forget(conn_id)
+    store.log_event(admin, action, detail={
+        "connection": conn_id, "fields": sorted(values),
+        "secret": "cleared" if secret is None else ("replaced" if secret is not settings.KEEP else "kept")})
+    c = a2.get(conn_id)
+    return _connection_state(c) if c else {}
+
+
+def _connection(conn_id: str):
+    from backend.integrations import a2a_agents as a2
+
+    c = a2.get(conn_id)
+    if not c:
+        raise HTTPException(404, "No such connection")
+    return c
+
+
+@router.get("/integrations")
+def integrations(_admin: dict = Depends(require_admin)) -> dict:
+    return _integrations()
+
+
+@router.post("/integrations/a2a")
+def create_connection(body: A2AConnectionBody, admin: dict = Depends(require_admin)) -> dict:
+    from backend.integrations import a2a_agents as a2
+
+    if not body.name.strip():
+        raise HTTPException(400, "Give the connection a name")
+    conn_id = (body.id.strip() or a2.slug(body.name))
+    if not a2.ID_RE.match(conn_id):
+        raise HTTPException(400, "The id must be 2-40 characters: lowercase letters, digits and _, "
+                                 "starting with a letter")
+    if a2.get(conn_id) or conn_id in a2.RESERVED:
+        raise HTTPException(409, f"A connection called {conn_id} already exists")
+    return _store(conn_id, body, admin, "a2a_connection_created")
+
+
+@router.put("/integrations/a2a/{conn_id}")
+def update_connection(conn_id: str, body: A2AConnectionBody, admin: dict = Depends(require_admin)) -> dict:
+    _connection(conn_id)
+    return _store(conn_id, body, admin, "a2a_connection_updated")
+
+
+@router.delete("/integrations/a2a/{conn_id}")
+def delete_connection(conn_id: str, admin: dict = Depends(require_admin)) -> dict:
+    from backend.integrations import a2a_agents as a2, settings
+
+    c = _connection(conn_id)
+    if c.env_only():
+        raise HTTPException(400, "This connection is set in the server's .env (KNOWLEDGE_AGENT_*). "
+                                 "Remove it there.")
+    settings.delete(conn_id)
+    a2.forget(conn_id)
+    store.log_event(admin, "a2a_connection_deleted", detail={"connection": conn_id})
+    return {"deleted": conn_id, "still_in_env": bool(a2.get(conn_id))}
+
+
+@router.post("/integrations/a2a/{conn_id}/test")
+def test_connection(conn_id: str, body: A2ATest, admin: dict = Depends(require_admin)) -> dict:
+    from backend.integrations import a2a_agents as a2
+
+    result = a2.check(_connection(conn_id), body.question)
+    store.log_event(admin, "a2a_connection_tested", detail={
+        "connection": conn_id, "ok": result["ok"], "question": bool(body.question.strip())})
+    return result

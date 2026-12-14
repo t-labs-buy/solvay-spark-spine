@@ -2498,6 +2498,81 @@ export interface Lineage {
 
 // --- the Admin area (backend/api/admin.py) ------------------------------------
 
+/** Where a setting's value comes from: saved on the Admin page, the server's
+ *  environment (.env, for the knowledge agent only), or the built-in default. */
+export type SettingSource = "admin" | "env" | "default";
+
+export type A2AField =
+  | "name" | "description" | "enabled" | "card_url" | "token_url" | "client_id" | "scope"
+  | "allowed_hosts" | "max_calls" | "timeout" | "max_reply_chars";
+
+/** One agent the Copilot calls over A2A (backend/integrations/a2a_agents.py). */
+export interface A2AConnection {
+  id: string;
+  /** The tool name the Copilot's agents see. */
+  tool: string;
+  name: string;
+  fields: Record<A2AField, { value: string | number | boolean; source: SettingSource; env: string | null }>;
+  /** The secret itself is never sent; only whether one is set, and from where. */
+  secret: { set: boolean; source: SettingSource; unreadable: boolean };
+  enabled: boolean;
+  switched_on: boolean;
+  problems: string[];
+  stored: boolean;
+  /** Configured in .env only: can be edited here, but not deleted. */
+  env_only: boolean;
+  updated_at: string | null;
+  updated_by: string;
+}
+
+export type InboundField = "enabled" | "public_url" | "jwks_url" | "issuer" | "audience" | "required_scope"
+  | "token_url" | "service_account" | "allowed_users" | "user_claim";
+
+/** The Copilot's own A2A endpoint, for other agents to call. Saved on the
+ *  Admin page over the A2A_* lines in .env; a blank field falls back to .env. */
+export interface A2AInbound {
+  fields: Record<InboundField, { value: string | boolean; source: SettingSource; env: string }>;
+  updated_at: string | null;
+  updated_by: string;
+  switched_on: boolean;
+  mounted: boolean;
+  problems: string[];
+  card_url: string;
+  endpoint: string;
+  scope: string;
+  audience: string;
+  token_url: string;
+  service_account: string;
+  allowed_people: number;
+}
+
+export type InboundSave = { enabled: boolean } & Partial<Record<Exclude<InboundField, "enabled">, string>>;
+
+export interface Integrations {
+  inbound: A2AInbound;
+  connections: A2AConnection[];
+  can_store_secret: boolean;
+  defaults: Record<A2AField, string | number | boolean>;
+}
+
+export interface A2AConnectionSave {
+  id?: string;
+  name: string; description: string; enabled: boolean;
+  card_url: string; token_url: string; client_id: string; scope: string; allowed_hosts: string;
+  max_calls?: number | null; timeout?: number | null; max_reply_chars?: number | null;
+  /** Leave out to keep the stored secret. */
+  client_secret?: string;
+  clear_secret?: boolean;
+}
+
+export interface A2ACheck {
+  ok: boolean;
+  steps: { step: "settings" | "token" | "card" | "message"; ok: boolean; detail: string }[];
+  card?: { name: string; description: string; version: string; endpoints: string[];
+           skills: { id: string; name: string; description: string }[] };
+  answer?: string;
+}
+
 export interface AdminUser {
   id: number;
   username: string;
@@ -2604,4 +2679,18 @@ export const admin = {
     return fetch(`/api/admin/activity?${q}`)
       .then((r) => json<{ events: ActivityEvent[]; more: boolean; actions: string[] }>(r));
   },
+  integrations: () => fetch("/api/admin/integrations").then((r) => json<Integrations>(r)),
+  updateInbound: (body: InboundSave) =>
+    fetch("/api/admin/integrations/inbound", jsonBody("PUT", body)).then((r) => json<A2AInbound>(r)),
+  createA2A: (body: A2AConnectionSave) =>
+    fetch("/api/admin/integrations/a2a", jsonBody("POST", body)).then((r) => json<A2AConnection>(r)),
+  updateA2A: (id: string, body: A2AConnectionSave) =>
+    fetch(`/api/admin/integrations/a2a/${encodeURIComponent(id)}`, jsonBody("PUT", body))
+      .then((r) => json<A2AConnection>(r)),
+  deleteA2A: (id: string) =>
+    fetch(`/api/admin/integrations/a2a/${encodeURIComponent(id)}`, { method: "DELETE" })
+      .then((r) => json<{ deleted: string; still_in_env: boolean }>(r)),
+  testA2A: (id: string, question = "") =>
+    fetch(`/api/admin/integrations/a2a/${encodeURIComponent(id)}/test`, jsonBody("POST", { question }))
+      .then((r) => json<A2ACheck>(r)),
 };

@@ -32,6 +32,7 @@ import pydantic
 from backend.core import tracing
 
 from backend.agents.guardrails import POLICY, web
+from backend.integrations import a2a_agents
 
 from . import tools
 from .schemas import SUBJECTS, Analysis, AsIsModel, Evidence, RunRequest, Subject, step_refs
@@ -388,7 +389,8 @@ def _run(system: str, user: str, stage: str, sess: tools.Session,
             except Exception:
                 pass  # the log is for watching; it must not stop the pass
     client = _client()
-    tool_defs = tools.definitions(stage) + web.definitions(sess)
+    tool_defs = (tools.definitions(stage) + web.definitions(sess)
+                 + a2a_agents.definitions(sess))
     messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
     budget = MAX_TOOL_CALLS[stage]
 

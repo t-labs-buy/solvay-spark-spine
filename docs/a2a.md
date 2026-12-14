@@ -23,12 +23,26 @@ it with `python backend/tests/test_a2a.py`.
 
 ## Switching it on
 
-Both routes stay off until `A2A_ENABLED` is set. Setting it isn't enough on its own,
-though. If a required setting below is missing, or `A2A_PUBLIC_URL` isn't a bare https
-origin, the app mounts nothing and logs the reason at startup (`A2A_ENABLED is set but
-the A2A endpoint is NOT mounted: …`). The rest of the application runs as usual, and no
-card goes out pointing callers at something they can't use. `.env.example` lists every
-setting:
+There are two places to set this up, and they can be mixed. **Admin › Integrations**
+has an *Edit* button on the inbound panel: a form with the same three stops as the
+panel (the app on SAP BTP, XSUAA sign-in, the Copilot). The sign-in asks only for what
+the BTP team sends: the **XSUAA URL** (the service key's `url`), the **xsappname** and
+the **scope name**. From them the form works out `A2A_JWKS_URL` (`<url>/token_keys`),
+`A2A_ISSUER` and `A2A_TOKEN_URL` (`<url>/oauth/token`), `A2A_AUDIENCE` (the xsappname)
+and `A2A_REQUIRED_SCOPE` (`<xsappname>.<scope name>`). *Paste the service key instead*
+fills the first two from the key's JSON. A value saved there wins over the matching `A2A_*` line in
+`.env`, and a field left blank falls back to `.env` again
+(`backend/integrations/inbound.py`). Saved settings apply to the next call, with no
+restart: the routes are added the first time they're needed, and a gate answers 404
+for the card and `/a2a` while the endpoint is switched off or incomplete. Every save is
+in the activity log as `a2a_inbound_updated`. Nothing here is secret, so nothing is
+encrypted: the Copilot checks tokens against XSUAA's public keys.
+
+Switching it on isn't enough on its own. If a required setting below is missing, or the
+public URL isn't a bare https origin, the endpoint stays closed and the panel lists what
+is missing (at startup the log says the same: `A2A is switched on but the A2A endpoint is
+NOT mounted: …`). The rest of the application runs as usual, and no card goes out
+pointing callers at something they can't use. `.env.example` lists every setting:
 
 | Setting | Purpose |
 |---|---|
@@ -175,3 +189,109 @@ requests (429).
   `/.well-known/agent-card.json` and `/a2a` at the root of the host, with a read timeout
   longer than the 15 s keep-alive. It also has to allow bodies up to the limit above
   (nginx's `client_max_body_size`).
+
+## Calling other agents
+
+Everything above is about other agents calling the Copilot. The traffic also runs the
+other way: the Copilot's agents can call agents that publish their own Agent Card, such
+as a knowledge agent on SAP BTP. Each one is a **connection**, added on **Admin ›
+Integrations** with the **New A2A connection** button. Each enabled connection becomes
+one tool for the agents, named `a2a_<id>` (for example `a2a_knowledge_agent` or
+`a2a_pricing_agent`). These tools sit beside `web_search` and follow the same rules: the
+model decides what to ask, and the code decides whether the question goes out. The code
+is in `backend/integrations/a2a_agents.py`. `backend/tests/test_a2a_agents.py` tests it
+against a stand-in agent, and `backend/tests/test_integration_settings.py` tests the
+Admin routes on a throwaway database.
+
+**No connectors are needed on our side.** People often expect a Cloud Connector or a
+Destination, but neither fits this direction. The Cloud Connector is a tunnel *from*
+BTP *to* an on-premise system, and this call goes the other way, over the public
+internet *into* BTP. A Destination is how an app *running on* BTP gets its tokens. This
+app runs outside BTP, so it asks XSUAA (SAP's OAuth server on BTP) for a token itself.
+In practice, the only thing an agent's owners have to create is a set of credentials.
+
+**What to ask each agent's owners for:**
+
+1. The Agent Card URL, usually `https://<host>/.well-known/agent-card.json`.
+2. A **service key** with the OAuth2 client-credentials grant, on an XSUAA instance whose
+   tokens the agent accepts: either the agent's own instance, or a separate caller
+   instance that its `xs-security.json` grants the scope to (the mirror of the
+   `grant-as-authority-to-apps` setup in "The BTP side" above). The key's `url`,
+   `clientid` and `clientsecret` go into the form. The token URL is `<url>/oauth/token`.
+3. The scope it checks, plus any rate or size limits.
+
+**The Integrations tab** shows two things:
+
+- **The Copilot's own A2A endpoint (inbound)**, read-only: whether it's live, its card
+  URL, endpoint, scope, audience and service account. Those settings stay in `.env` and
+  take effect at restart.
+- **The agents the Copilot calls**, one row per connection, with its status (*Active*,
+  *Incomplete* with what's missing, or *Off*), its tool name and its card's host. Each
+  row can be tested, edited or deleted.
+
+The form asks for a name (the id and the tool name are derived from it), a one-line
+*what it knows* that the model reads to decide when to ask this agent, the card URL,
+the token URL, the client ID and secret, and optional extras: a scope to request,
+extra allowed hosts, calls per run (default 3), timeout (default 120 s) and the longest
+answer kept (default 12,000 characters). A change takes effect on the agents' next tool
+list, with no restart.
+
+**The secret is write-only.** The page stores it encrypted in Postgres (table
+`integration_settings`) and never sends it back, only whether one is set. The key for
+that comes from `SETTINGS_SECRET_KEY`, or `AUTH_SECRET` if that isn't set. With neither
+set, the page refuses to store a secret, because a random per-process key would lose it
+at the next restart. If the key changes, the stored secret shows as unreadable and has
+to be entered again.
+
+**Test** fetches a fresh token and reads the card, and it can also send one question.
+It reports each step, so a failure says whether XSUAA, the card or the agent refused.
+Every add, change, test and delete goes to the activity log.
+
+**The knowledge agent can also live in `.env`.** Before the Admin page existed, the one
+knowledge agent was set with `KNOWLEDGE_AGENT_*` variables, and that still works: with
+`KNOWLEDGE_AGENT_CARD_URL` set, a connection `knowledge_agent` appears in the list,
+marked *set in .env*. Editing it on the page overrides the environment field by field,
+and a field left blank keeps the `.env` value. It can't be deleted from the page while
+`.env` defines it. The other connections exist only on the page.
+
+| `.env` setting (knowledge agent only) | Form field |
+|---|---|
+| `KNOWLEDGE_AGENT_ENABLED=1` | Offer this agent |
+| `KNOWLEDGE_AGENT_CARD_URL` | Agent Card URL |
+| `KNOWLEDGE_AGENT_TOKEN_URL` | Token URL |
+| `KNOWLEDGE_AGENT_CLIENT_ID`, `KNOWLEDGE_AGENT_CLIENT_SECRET` | Client ID, client secret |
+| `KNOWLEDGE_AGENT_NAME`, `KNOWLEDGE_AGENT_DESCRIPTION` | Name, what it knows |
+| `KNOWLEDGE_AGENT_SCOPE`, `KNOWLEDGE_AGENT_ALLOWED_HOSTS` | Scope, extra allowed hosts |
+| `KNOWLEDGE_AGENT_MAX_CALLS`, `_TIMEOUT`, `_MAX_REPLY_CHARS` | The three limits |
+
+**One call, step by step.** The client fetches a token and keeps it until a minute
+before it expires. It reads the card and caches it for ten minutes. Then it sends one
+A2A message: the question as a text part and, when the model gives one, a small data
+part with the context (`country`, `bpml_code`). If the task comes back unfinished, the
+client polls `GetTask` until the task ends or the timeout runs out. Each connection has
+its own token, card cache and budget per run.
+
+**What the code refuses.** A card is data that someone else controls. So the endpoint
+it names must use https and sit on the card's own host or on one of the connection's
+extra allowed hosts, because otherwise a changed card could send our token anywhere.
+The token goes only to that endpoint, never to the card URL. A question that holds
+contact details doesn't go out. Neither does one in a holdout run, nor one past the
+connection's budget for the run.
+
+**What comes back is external.** An answer is handled like a web page. Contact details
+are masked, the length is capped, and the text is stored in the run's retrieval record
+under an `A2A:` chunk id. The verifier then checks any quote taken from it word for
+word, the investigation log files the call under the `a2a` engine, and the Evidence
+Agent's scoring keeps a claim that rests only on external sources below one that rests
+on the programme's own documents. A task that ends failed or rejected comes back as a
+short error, and the agent carries on without it.
+
+**Smoke test** for one connection, outside any agent run:
+
+```bash
+python -m backend.integrations.a2a_agents knowledge_agent "What is the credit-check process in Brazil?"
+```
+
+**Not done yet.** The tools are offered to the agents. No orchestrator stage calls one
+on every run. If an agent turns out to answer something every run needs, a fixed call
+in `backend/agents/rollout/orchestrator.py` would be the next step.

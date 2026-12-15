@@ -36,6 +36,9 @@ type SignIn = { xsuaa: string; xsapp: string; scope: string };
 /** One person per line on the page; the server keeps them comma-separated. */
 const toLines = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean).join("\n");
 
+/** The address this page is open on, which is where callers reach the Copilot. */
+const pageOrigin = () => (typeof window === "undefined" ? "" : window.location.origin);
+
 function bareOrigin(v: string): "ok" | "empty" | string {
   const check = checkUrl(v);
   if (check !== "ok") return check;
@@ -55,6 +58,9 @@ export default function InboundDialog({ inbound, onClose, onSaved }: {
       const v = f[k].source === "admin" ? String(f[k].value) : "";
       out[k] = k === "allowed_users" ? toLines(v) : v;
     }
+    // The public URL is already known: the one in force, or else the address
+    // this page is open on. Show it filled in rather than ask for it.
+    if (!out.public_url) out.public_url = String(f.public_url.value || "") || pageOrigin();
     return out;
   });
   const stored = (k: Text) => (f[k].source === "admin" ? String(f[k].value) : "");
@@ -118,6 +124,9 @@ export default function InboundDialog({ inbound, onClose, onSaved }: {
     const body: InboundSave = { enabled };
     for (const k of TEXT) {
       const v = k === "allowed_users" ? form[k].split(/[\n,]/).map((s) => s.trim()).filter(Boolean).join(", ") : form[k].trim();
+      // The public URL as it stands in .env stays in .env, so a later .env change still counts.
+      if (k === "public_url" && f.public_url.source === "env"
+          && v.replace(/\/+$/, "") === String(f.public_url.value).replace(/\/+$/, "")) continue;
       if (v) body[k] = v;
     }
     // The sign-in settings, worked out from what the BTP team sends.
@@ -242,7 +251,9 @@ export default function InboundDialog({ inbound, onClose, onSaved }: {
                          placeholder={placeholder("public_url", "https://solvay-sparkai.ivolve.cloud")}
                          error={Boolean(urlError("public_url", publicCheck))}
                          helperText={urlError("public_url", publicCheck)
-                           || (copilotOk ? `Agent Card: ${base}/.well-known/agent-card.json` : "The address callers reach, without a path")}
+                           || (copilotOk
+                             ? `Agent Card: ${base}/.well-known/agent-card.json${f.public_url.source === "env" && form.public_url.trim() === String(f.public_url.value) ? " (from .env)" : ""}`
+                             : "The address callers reach, without a path")}
                          onChange={(e) => set("public_url", e.target.value)} />
               <Typography sx={{ fontSize: 14, color: c.label, lineHeight: 1.55 }}>
                 Give the Agent Card URL to the team on SAP BTP. The card tells their app where to send questions

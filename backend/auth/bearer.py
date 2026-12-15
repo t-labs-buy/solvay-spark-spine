@@ -173,6 +173,21 @@ def _scopes(claims: dict) -> set[str]:
     return {str(s) for s in raw or []}
 
 
+def audience_ok(aud, xsappname: str) -> bool:
+    """Whether a token's `aud` names this application. XSUAA does not put the
+    bare xsappname there: it lists the client (`sb-<xsappname>`) and, for each
+    scope the token carries, the scope minus its last part
+    (`spark-spine!t42.fitgap` for `spark-spine!t42.fitgap.run`). So an entry
+    counts when it is the xsappname, `sb-` + the xsappname, or starts with the
+    xsappname and a dot -- a whole-name match, so `spark-spine!t42` never
+    accepts `spark-spine!t420`."""
+    want = (xsappname or "").strip()
+    if not want:
+        return False
+    entries = [aud] if isinstance(aud, str) else list(aud or [])
+    return any(str(a) in (want, f"sb-{want}") or str(a).startswith(f"{want}.") for a in entries)
+
+
 def verify(token: str) -> dict:
     """The token's claims, if it passes every check. Raises ValueError with a
     sentence fit for the caller otherwise."""
@@ -200,19 +215,19 @@ def verify(token: str) -> dict:
     try:
         claims = jwt.decode(
             token, key, algorithms=ALGORITHMS,
-            audience=inbound.get("audience"),
             issuer=inbound.get("issuer"),
-            options={"require": ["exp", "iss", "aud"]},
+            # The audience is checked below, the way XSUAA writes it.
+            options={"require": ["exp", "iss", "aud"], "verify_aud": False},
             leeway=30,
         )
     except jwt.ExpiredSignatureError:
         raise ValueError("the token has expired") from None
-    except jwt.InvalidAudienceError:
-        raise ValueError("the token was not issued for this application") from None
     except jwt.InvalidIssuerError:
         raise ValueError("the token was not issued by the expected identity service") from None
     except jwt.InvalidTokenError as exc:
         raise ValueError(f"the token is not valid ({type(exc).__name__})") from None
+    if not audience_ok(claims.get("aud"), inbound.get("audience")):
+        raise ValueError("the token was not issued for this application")
     scope = required_scope()
     if scope not in _scopes(claims):
         raise ValueError(f"the token does not carry the scope {scope}")

@@ -364,12 +364,31 @@ def test_bad_tokens_are_refused() -> None:
         "wrong issuer": token(issuer="https://elsewhere.example.com/oauth/token"),
         "wrong audience": token(audience="other-app!t9"),
         "no audience": token(audience=None),
+        # A longer xsappname that merely starts with ours.
+        "lookalike audience": token(audience="spark-spine!t420.fitgap"),
         "garbage": "not-a-jwt",
     }
     for name, tok in cases.items():
         r = rpc("SendMessage", message({}), tok)
         assert r.status_code == 401, f"{name}: {r.status_code} {r.text}"
     assert fake.requests == []
+
+
+def test_audience_as_xsuaa_writes_it() -> None:
+    from backend.auth.bearer import audience_ok
+
+    # A real client-credentials token: no bare xsappname in aud.
+    assert audience_ok(["uaa", "sb-spark-spine!t42", "spark-spine!t42.fitgap"], AUDIENCE)
+    assert audience_ok(["uaa", "spark-spine!t42.fitgap"], AUDIENCE)
+    assert audience_ok("spark-spine!t42", AUDIENCE)
+    assert not audience_ok(["uaa", "sb-other!t9", "other!t9.fitgap"], AUDIENCE)
+    assert not audience_ok(["spark-spine!t420.fitgap", "sb-spark-spine!t420"], AUDIENCE)
+    assert not audience_ok(["spark-spine!t42"], "")
+    assert not audience_ok(None, AUDIENCE)
+    # And through the door: a token whose aud holds only the scope's prefix.
+    fake.reset()
+    tok = token(audience="spark-spine!t42.fitgap", client_id="sb-caller!t42")
+    assert rpc("ListTasks", {}, tok).status_code != 401
 
 
 def test_people_only_through_the_allow_list() -> None:
@@ -662,6 +681,7 @@ TESTS = [
     test_not_mounted_when_misconfigured,
     test_no_token_no_entry,
     test_bad_tokens_are_refused,
+    test_audience_as_xsuaa_writes_it,
     test_people_only_through_the_allow_list,
     test_unknown_keys_do_not_cause_a_fetch_per_request,
     test_body_limits,

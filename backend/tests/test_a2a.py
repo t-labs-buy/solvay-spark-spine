@@ -1,37 +1,41 @@
-"""The Fit-Gap Copilot over A2A: the card, the bearer door and the task.
+"""The A2A agents -- the Fit-Gap Copilot and the Evidence Agent -- and the
+token endpoint in front of them.
 
 Run: python backend/tests/test_a2a.py
 
 Needs Postgres, but not the corpus, not Ollama and not an Anthropic key:
-accounts live in a throwaway database created and dropped here, tokens are
-signed with a key made here (its key set is served by a stand-in for the
-JWKS fetch), and the Copilot's orchestrator and the upload pipeline are
-replaced by stand-ins -- so nothing calls a model and nothing is converted.
-What is tested is what the A2A endpoint promises:
+accounts and connection keys live in a throwaway database created and dropped
+here, and the Copilot's orchestrator, the Evidence Agent's investigation and
+the upload pipeline are replaced by stand-ins -- so nothing calls a model and
+nothing is converted. What is tested is what the endpoints promise:
 
-  * the Agent Card is public, says where and how to call, and is readable by
-    1.0 and 0.3 clients alike; the endpoint is not mounted at all when a
-    setting it needs is missing or the public URL is not https;
-  * /a2a takes a valid bearer token and nothing else -- not a signed-in
-    cookie, not a forged, expired, wrongly scoped, wrongly issued or wrongly
-    addressed token;
-  * a token naming a person becomes an account only through the allow-list,
-    never by a matching name, and never an Admin; what a refused caller is
-    told does not say which accounts exist;
-  * an unknown signing key does not make the server refetch keys on every
-    request;
+  * POST /a2a/token is OAuth 2.0 client credentials: a key's ID and secret
+    (Basic header or form body) buy a short-lived token, never cached; a wrong
+    secret, an unknown or switched-off key, another grant type or a scope the
+    key does not have are refused with the standard error; a new secret or a
+    deleted key ends the tokens issued before;
+  * each Agent Card is public, says where and how to call, names the token
+    URL and its agent's scope, and is readable by 1.0 and 0.3 clients alike;
+    an endpoint is not mounted when a setting it needs is missing, and an
+    agent switched off answers 404 while the other keeps working;
+  * an endpoint takes a valid token for its own agent and nothing else -- not
+    a signed-in cookie, not a made-up, expired or revoked token, not a token
+    for the other agent; account problems are one sentence for every case;
   * an oversized or length-less body is refused before it is read, and a
     caller sending too many requests is slowed down;
-  * a message becomes one Copilot run, owned by the token's account, with the
+  * a message becomes one Copilot run, owned by the service account, with the
     documents uploaded under the right role and the text part as question;
-  * the run's results come back as artifacts and a completed task, and the
-    task's history does not keep the documents' bytes;
+    the results come back as artifacts and a completed task, and the task's
+    history does not keep the documents' bytes;
   * a request the Copilot refuses ends `rejected`; a run that fails ends
     `failed` without the exception's text;
-  * one caller cannot read another's task; one calling app cannot start more
-    runs at once than the limit allows, and does not use up another app's
-    slots; a follow-up on an existing task is refused at once; a cancelled
-    task stops its run;
+  * one key cannot read another's task; one key cannot start more runs at
+    once than the limit allows, and does not use up another key's slots; a
+    follow-up on an existing task is refused at once; a cancelled task stops
+    its run;
+  * a question to the Evidence Agent becomes one investigation, and its
+    answer comes back as an artifact; a question it cannot take ends
+    `rejected`;
   * 0.3 clients (`message/send`) still work;
   * contact details are masked in a stream even when a chunk boundary cuts
     one in two.
@@ -56,38 +60,32 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 
-import jwt
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from backend.auth import bearer, middleware, store
+from backend.auth import middleware, oauth, store
 from backend.rag import rag
 
 TEST_DATABASE = "docling_test_a2a"
-SCOPE = "spark-spine!t42.fitgap.run"
-AUDIENCE = "spark-spine!t42"
-ISSUER = "https://test.authentication.eu10.hana.ondemand.com/oauth/token"
-ORIGIN = "sap.custom"
 _original_base_url = rag.base_url
-_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-_other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-KID = "test-key"
-_jwks_fetches: list[str] = []
 
 SETTINGS = {
     "A2A_ENABLED": "1",
+    "A2A_EVIDENCE_ENABLED": "1",
     "A2A_PUBLIC_URL": "https://spark.example.com",
-    "A2A_JWKS_URL": "https://test.authentication.eu10.hana.ondemand.com/token_keys",
-    "A2A_ISSUER": ISSUER,
-    "A2A_AUDIENCE": AUDIENCE,
-    "A2A_REQUIRED_SCOPE": SCOPE,
-    "A2A_TOKEN_URL": ISSUER,
     "A2A_SERVICE_ACCOUNT": "a2a-service",
-    # alice@solvay.com is alice; `root@solvay.com` is listed too, but maps to
-    # an Admin and must still be refused.
-    "A2A_ALLOWED_USERS": f"{ORIGIN}:alice@solvay.com=alice, {ORIGIN}:boss@solvay.com=boss",
     "A2A_MAX_RUNS_PER_CALLER": "1",
     "A2A_MAX_REQUESTS_PER_MINUTE": "1000",
+}
+TOKEN_URL = "https://spark.example.com/a2a/token"
+
+# Connection keys made in setup(): name -> (agents, client_id, secret).
+KEYS: dict[str, list] = {
+    "main": [["fitgap", "evidence"]],
+    "other": [["fitgap", "evidence"]],
+    "chatty": [["fitgap"]],
+    "quiet": [["fitgap"]],
+    "fitgap_only": [["fitgap"]],
+    "evidence_only": [["evidence"]],
 }
 
 
@@ -117,6 +115,7 @@ class Fake:
         self.mode = "ok"
         self.stopped = threading.Event()
         self.release = threading.Event()
+        self.questions: list = []
 
 
 fake = Fake()
@@ -180,18 +179,24 @@ def install_fakes() -> None:
     uploads.exists = lambda sid: sid in _sessions
     uploads.owner = lambda sid: _sessions.get(sid)
 
-    # The key set, as XSUAA's token_keys endpoint would serve it. Everything
-    # after the fetch -- the cache, the refresh limit, the signature, expiry,
-    # issuer, audience and scope checks -- is bearer.py's own.
-    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_key.public_key()))
-    jwk.update({"kid": KID, "use": "sig", "alg": "RS256"})
+    from backend.agents.evidence import agent as ev_agent
 
-    def fetch(url: str) -> dict:
-        assert url == SETTINGS["A2A_JWKS_URL"], url
-        _jwks_fetches.append(url)
-        return {"keys": [jwk]}
+    ev_agent.run = fake_investigation
 
-    bearer._fetch_jwks = fetch
+
+def fake_investigation(question, holdout=False, on_event=None, categories=None, memory=False,
+                       stop=None):
+    fake.questions.append((question, list(categories or []), memory))
+    if fake.mode == "fail":
+        yield "error", {"message": "RuntimeError: connection to 10.0.0.7:5432 went away"}
+        return
+    yield "tool_call", {"tool": "search_corpus", "engine": "corpus", "summary": "8 passages",
+                        "arguments": {"query": question}}
+    yield "answer", {"question": question, "state": "answered",
+                     "answer": "Credit checks run at order entry.",
+                     "claims": [{"text": "Checked at order entry", "score": 3}],
+                     "open_questions": [], "limits": []}
+    yield "evaluation", {"score": 0.9}
 
 
 # --- set-up ---------------------------------------------------------------------
@@ -204,7 +209,8 @@ def setup() -> None:
     rag.close()
     rag._schema_ready = False
     middleware.forget()
-    bearer.forget_keys()
+    oauth.forget()
+    oauth._ready.clear()
     os.environ["ADMIN_USERNAME"] = "root"
     os.environ["ADMIN_PASSWORD"] = "root-password"
     os.environ.update(SETTINGS)
@@ -214,6 +220,9 @@ def setup() -> None:
     store.create_user(conn, "boss", "boss-password-11", "admin")
     bob = store.create_user(conn, "bob", "bob-password-11")
     store.update_user(conn, bob["id"], active=False)
+    for name, entry in KEYS.items():
+        key, secret = oauth.create_client(name, entry[0], by="test")
+        entry[1:] = [key["client_id"], secret]
     install_fakes()
 
 
@@ -236,26 +245,36 @@ def client() -> TestClient:
     return _client
 
 
-def token(*, user: str | None = None, origin: str = ORIGIN, scope: str = SCOPE, key=None,
-          expires_in: int = 600, issuer: str = ISSUER, audience: str | None = AUDIENCE,
-          client_id: str = "sb-caller!t42", kid: str = KID) -> str:
-    now = int(time.time())
-    claims = {"iss": issuer, "iat": now, "exp": now + expires_in, "scope": [scope],
-              "client_id": client_id}
-    if audience is not None:
-        claims["aud"] = [client_id, audience]
-    if user:
-        claims["user_name"] = user
-        claims["origin"] = origin
-    return jwt.encode(claims, key or _key, algorithm="RS256", headers={"kid": kid})
+_tokens: dict[tuple[str, str], str] = {}
 
 
-def rpc(method: str, params: dict, tok: str | None = None, version: str = "1.0"):
+def get_token(key: str = "main", scope: str = "", *, basic: bool = True):
+    """POST /a2a/token for a key made in setup()."""
+    _, cid, secret = KEYS[key]
+    data = {"grant_type": "client_credentials"}
+    if scope:
+        data["scope"] = scope
+    if basic:
+        return client().post("/a2a/token", data=data, auth=(cid, secret))
+    return client().post("/a2a/token", data={**data, "client_id": cid, "client_secret": secret})
+
+
+def token(key: str = "main", scope: str = "") -> str:
+    """A working token for a key, fetched once and reused."""
+    if (key, scope) not in _tokens:
+        r = get_token(key, scope)
+        assert r.status_code == 200, r.text
+        _tokens[(key, scope)] = r.json()["access_token"]
+    return _tokens[(key, scope)]
+
+
+def rpc(method: str, params: dict, tok: str | None = None, version: str = "1.0",
+        path: str = "/a2a/fitgap"):
     headers = {"A2A-Version": version}
     if tok:
         headers["Authorization"] = f"Bearer {tok}"
-    return client().post("/a2a", json={"jsonrpc": "2.0", "id": str(uuid.uuid4()),
-                                       "method": method, "params": params}, headers=headers)
+    return client().post(path, json={"jsonrpc": "2.0", "id": str(uuid.uuid4()),
+                                     "method": method, "params": params}, headers=headers)
 
 
 PDF = b"%PDF-1.4 stand-in As-Is document"
@@ -277,8 +296,8 @@ def message(data: dict | None = None, *, text: str | None = None, files=None) ->
     return {"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER", "parts": parts}}
 
 
-def send(params: dict, tok: str | None = None) -> dict:
-    r = rpc("SendMessage", params, tok or token())
+def send(params: dict, tok: str | None = None, path: str = "/a2a/fitgap") -> dict:
+    r = rpc("SendMessage", params, tok or token(), path=path)
     assert r.status_code == 200, r.text
     body = r.json()
     assert "error" not in body, body
@@ -296,21 +315,98 @@ def status_text(task: dict) -> str:
 # --- tests ----------------------------------------------------------------------
 
 def test_card_is_public_and_readable_by_both_versions() -> None:
-    r = client().get("/.well-known/agent-card.json")
+    r = client().get("/a2a/fitgap/.well-known/agent-card.json")
     assert r.status_code == 200, r.text
     card = r.json()
     assert card["name"] == "Fit-Gap Copilot"
     versions = [(i["url"], i["protocolBinding"], i["protocolVersion"])
                 for i in card["supportedInterfaces"]]
-    assert versions == [("https://spark.example.com/a2a", "JSONRPC", "1.0"),
-                        ("https://spark.example.com/a2a", "JSONRPC", "0.3")], versions
+    assert versions == [("https://spark.example.com/a2a/fitgap", "JSONRPC", "1.0"),
+                        ("https://spark.example.com/a2a/fitgap", "JSONRPC", "0.3")], versions
     # What a 0.3 client reads.
-    assert card["url"] == "https://spark.example.com/a2a", card.get("url")
+    assert card["url"] == "https://spark.example.com/a2a/fitgap", card.get("url")
     assert card["preferredTransport"] == "JSONRPC" and card["protocolVersion"] == "0.3"
     assert card["skills"][0]["id"] == "fit-to-standard"
-    flow = card["securitySchemes"]["bearer"]["oauth2SecurityScheme"]["flows"]["clientCredentials"]
-    assert flow["tokenUrl"] == ISSUER and SCOPE in flow["scopes"]
+    flow = card["securitySchemes"]["oauth2"]["oauth2SecurityScheme"]["flows"]["clientCredentials"]
+    assert flow["tokenUrl"] == TOKEN_URL and list(flow["scopes"]) == ["fitgap"], flow
     assert card["capabilities"]["streaming"] is True
+
+
+def test_the_first_address_still_works() -> None:
+    """Callers set up when the Copilot was the only agent read the root card
+    and call /a2a. Both stay, with the same tasks as /a2a/fitgap."""
+    r = client().get("/.well-known/agent-card.json")
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["name"] == "Fit-Gap Copilot"
+    assert card["url"] == "https://spark.example.com/a2a", card.get("url")
+    assert {i["url"] for i in card["supportedInterfaces"]} == {"https://spark.example.com/a2a"}
+    # The token check is the same at both endpoints.
+    assert rpc("GetTask", {"id": "x"}, path="/a2a").status_code == 401
+    assert rpc("GetTask", {"id": "x"}, path="/a2a/fitgap").status_code == 401
+    assert rpc("GetTask", {"id": "x"}, token("evidence_only"), path="/a2a").status_code == 401
+    # One task store behind both: a task started at one is read at the other.
+    task = send(message({"country": "Brazil", "scope_bpml": "4.0"}, text="Where does Brazil deviate?"),
+                path="/a2a")
+    r = rpc("GetTask", {"id": task["id"]}, token(), path="/a2a/fitgap")
+    assert r.status_code == 200 and r.json()["result"]["id"] == task["id"], r.text
+
+
+def test_token_endpoint() -> None:
+    c = client()
+    # A BTP Destination sends the key in a Basic header; a form body works too.
+    for basic in (True, False):
+        r = get_token("main", basic=basic)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["token_type"] == "Bearer" and body["expires_in"] > 0
+        assert body["scope"] == "evidence fitgap", body
+        assert r.headers["cache-control"] == "no-store"
+    _, cid, secret = KEYS["main"]
+    refused = {
+        "wrong secret": ((cid, "not-the-secret"), {}, 401, "invalid_client"),
+        "unknown key": (("spark-000000000000", secret), {}, 401, "invalid_client"),
+        "no key": (None, {}, 401, "invalid_client"),
+        "another grant": ((cid, secret), {"grant_type": "password"}, 400, "unsupported_grant_type"),
+        "a scope it lacks": (tuple(KEYS["fitgap_only"][1:]), {"scope": "evidence"}, 400, "invalid_scope"),
+        "a made-up scope": ((cid, secret), {"scope": "admin"}, 400, "invalid_scope"),
+    }
+    for name, (auth, extra, status, error) in refused.items():
+        data = {"grant_type": "client_credentials", **extra}
+        r = c.post("/a2a/token", data=data, auth=auth) if auth else c.post("/a2a/token", data=data)
+        assert r.status_code == status and r.json()["error"] == error, f"{name}: {r.text}"
+    assert "basic" in c.post("/a2a/token", data={"grant_type": "client_credentials"},
+                             auth=(cid, "wrong")).headers["www-authenticate"].lower()
+    # Asking for less than the key may do gives a token for just that.
+    narrow = get_token("main", "evidence").json()
+    assert narrow["scope"] == "evidence"
+    r = rpc("GetTask", {"id": "x"}, narrow["access_token"])
+    assert r.status_code == 401 and "may not call the Fit-Gap Copilot" in r.text, r.text
+    assert rpc("GetTask", {"id": "x"}, narrow["access_token"], path="/a2a/evidence").status_code == 200
+
+
+def test_switching_a_key_off_renewing_or_deleting_it_ends_its_tokens() -> None:
+    key, secret = oauth.create_client("short-lived", ["fitgap"])
+    cid = key["client_id"]
+
+    def fresh():
+        r = client().post("/a2a/token", data={"grant_type": "client_credentials"}, auth=(cid, secret))
+        assert r.status_code == 200, r.text
+        return r.json()["access_token"]
+
+    tok = fresh()
+    assert rpc("GetTask", {"id": "x"}, tok).status_code == 200
+    oauth.update_client(cid, active=False)
+    assert rpc("GetTask", {"id": "x"}, tok).status_code == 401
+    assert client().post("/a2a/token", data={"grant_type": "client_credentials"},
+                         auth=(cid, secret)).status_code == 401
+    oauth.update_client(cid, active=True)
+    tok = fresh()
+    _, secret = oauth.new_secret(cid)
+    assert rpc("GetTask", {"id": "x"}, tok).status_code == 401
+    tok = fresh()
+    oauth.delete_client(cid)
+    assert rpc("GetTask", {"id": "x"}, tok).status_code == 401
 
 
 def test_not_mounted_when_misconfigured() -> None:
@@ -319,8 +415,7 @@ def test_not_mounted_when_misconfigured() -> None:
     saved = dict(os.environ)
     try:
         assert a2a.problems() == []
-        for name in ("A2A_JWKS_URL", "A2A_ISSUER", "A2A_AUDIENCE", "A2A_REQUIRED_SCOPE",
-                     "A2A_PUBLIC_URL"):
+        for name in ("A2A_PUBLIC_URL", "A2A_SERVICE_ACCOUNT"):
             os.environ.pop(name)
             assert any(name in p for p in a2a.problems()), name
             os.environ[name] = saved[name]
@@ -330,13 +425,14 @@ def test_not_mounted_when_misconfigured() -> None:
                         ("https://spark.example.com/", True)):
             os.environ["A2A_PUBLIC_URL"] = url
             assert (a2a.problems() == []) is ok, (url, a2a.problems())
-        os.environ.pop("A2A_AUDIENCE")
+        os.environ.pop("A2A_SERVICE_ACCOUNT")
         from fastapi import FastAPI
 
         bare = FastAPI()
         assert a2a.mount(bare) is False
         assert not [r for r in bare.routes if getattr(r, "path", "") in
-                    ("/a2a", "/.well-known/agent-card.json")]
+                    ("/a2a", "/a2a/fitgap", "/.well-known/agent-card.json",
+                     "/a2a/fitgap/.well-known/agent-card.json")]
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -355,78 +451,41 @@ def test_no_token_no_entry() -> None:
 
 
 def test_bad_tokens_are_refused() -> None:
+    fake.reset()
+    expired = token("other")
+    store.connect().execute("UPDATE a2a_tokens SET expires_at = now() - interval '1 second'")
+    oauth.forget()
+    _tokens.clear()
     cases = {
-        "forged": token(key=_other_key),
-        "expired": token(expires_in=-120),
-        "unscoped": token(scope="spark-spine!t42.other"),
-        # Same short name, another application's xsappname.
-        "foreign scope": token(scope="evil!t9.fitgap.run"),
-        "wrong issuer": token(issuer="https://elsewhere.example.com/oauth/token"),
-        "wrong audience": token(audience="other-app!t9"),
-        "no audience": token(audience=None),
-        # A longer xsappname that merely starts with ours.
-        "lookalike audience": token(audience="spark-spine!t420.fitgap"),
-        "garbage": "not-a-jwt",
+        "made up": "x" * 43,
+        "garbage": "not a token",
+        "expired": expired,
+        "for the other agent": token("evidence_only"),
     }
     for name, tok in cases.items():
         r = rpc("SendMessage", message({}), tok)
         assert r.status_code == 401, f"{name}: {r.status_code} {r.text}"
+    assert rpc("SendMessage", message({}), token("fitgap_only"),
+               path="/a2a/evidence").status_code == 401
     assert fake.requests == []
 
 
-def test_audience_as_xsuaa_writes_it() -> None:
-    from backend.auth.bearer import audience_ok
-
-    # A real client-credentials token: no bare xsappname in aud.
-    assert audience_ok(["uaa", "sb-spark-spine!t42", "spark-spine!t42.fitgap"], AUDIENCE)
-    assert audience_ok(["uaa", "spark-spine!t42.fitgap"], AUDIENCE)
-    assert audience_ok("spark-spine!t42", AUDIENCE)
-    assert not audience_ok(["uaa", "sb-other!t9", "other!t9.fitgap"], AUDIENCE)
-    assert not audience_ok(["spark-spine!t420.fitgap", "sb-spark-spine!t420"], AUDIENCE)
-    assert not audience_ok(["spark-spine!t42"], "")
-    assert not audience_ok(None, AUDIENCE)
-    # And through the door: a token whose aud holds only the scope's prefix.
+def test_account_problems_are_one_sentence() -> None:
     fake.reset()
-    tok = token(audience="spark-spine!t42.fitgap", client_id="sb-caller!t42")
-    assert rpc("ListTasks", {}, tok).status_code != 401
-
-
-def test_people_only_through_the_allow_list() -> None:
-    fake.reset()
-    refused = {
-        # Not listed, though a local account has exactly this name.
-        "name collision": token(user="alice"),
-        "listed name, other identity provider": token(user="alice@solvay.com", origin="ldap"),
-        "listed, but maps to an Admin": token(user="boss@solvay.com"),
-        "not listed at all": token(user="mallory@solvay.com"),
-    }
-    bodies = set()
-    for name, tok in refused.items():
-        r = rpc("SendMessage", message({}), tok)
-        assert r.status_code == 401, f"{name}: {r.status_code} {r.text}"
-        bodies.add(r.text)
-    # One sentence for every account problem: a valid token learns nothing
-    # about which accounts exist.
-    assert len(bodies) == 1, bodies
-    assert fake.requests == []
-    # The service account, too, is refused when it is an Admin.
     saved = os.environ["A2A_SERVICE_ACCOUNT"]
-    os.environ["A2A_SERVICE_ACCOUNT"] = "boss"
+    bodies = set()
     try:
-        assert rpc("SendMessage", message({}), token()).status_code == 401
+        # An Admin, an inactive account, and one that does not exist.
+        for account in ("boss", "bob", "nobody"):
+            os.environ["A2A_SERVICE_ACCOUNT"] = account
+            r = rpc("SendMessage", message({}), token())
+            assert r.status_code == 401, f"{account}: {r.status_code} {r.text}"
+            bodies.add(r.text)
     finally:
         os.environ["A2A_SERVICE_ACCOUNT"] = saved
-
-
-def test_unknown_keys_do_not_cause_a_fetch_per_request() -> None:
-    bearer.forget_keys()
-    _jwks_fetches.clear()
-    for _ in range(20):
-        r = rpc("GetTask", {"id": "nope"}, token(kid=f"made-up-{uuid.uuid4().hex[:6]}"))
-        assert r.status_code == 401, r.text
-    # The first request fetches; the made-up kids that follow within a minute
-    # do not fetch again.
-    assert len(_jwks_fetches) == 1, _jwks_fetches
+    # A valid token learns nothing about which accounts exist.
+    assert len(bodies) == 1, bodies
+    assert fake.requests == []
 
 
 def test_body_limits() -> None:
@@ -452,11 +511,11 @@ def test_rate_limit() -> None:
     middleware._a2a_rate.clear()
     os.environ["A2A_MAX_REQUESTS_PER_MINUTE"] = "3"
     try:
-        tok = token(client_id="sb-chatty!t42")
+        tok = token("chatty")
         codes = [rpc("GetTask", {"id": "x"}, tok).status_code for _ in range(4)]
         assert codes[:3] == [200, 200, 200] and codes[3] == 429, codes
         # Another calling app is not slowed down by this one.
-        assert rpc("GetTask", {"id": "x"}, token(client_id="sb-quiet!t42")).status_code == 200
+        assert rpc("GetTask", {"id": "x"}, token("quiet")).status_code == 200
     finally:
         os.environ["A2A_MAX_REQUESTS_PER_MINUTE"] = SETTINGS["A2A_MAX_REQUESTS_PER_MINUTE"]
         middleware._a2a_rate.clear()
@@ -486,18 +545,16 @@ def test_a_message_becomes_one_run() -> None:
     assert base64.b64encode(PDF).decode() not in json.dumps(got)
 
 
-def test_a_listed_person_owns_their_run() -> None:
+def test_one_key_cannot_read_anothers_task() -> None:
     fake.reset()
     task = send(message({"country": "Chile"}, files=[
-        ("template.docx", b"docx", "template"), ("asis.pdf", PDF, None)]),
-        token(user="Alice@Solvay.com"))
+        ("template.docx", b"docx", "template"), ("asis.pdf", PDF, None)]))
     assert state(task) == "TASK_STATE_COMPLETED", task
-    alice = store.get_user_by_username(store.connect(), "alice")
-    assert fake.requests[0].user_id == alice["id"]
     assert [(n, r) for _, n, r, _ in fake.added] == [("template.docx", "template"),
                                                        ("asis.pdf", "as_is")]
-    # Another caller cannot read it.
-    r = rpc("GetTask", {"id": task["id"]}, token()).json()
+    # Both keys run as the service account, but a task is its own key's.
+    assert "error" not in rpc("GetTask", {"id": task["id"]}, token()).json()
+    r = rpc("GetTask", {"id": task["id"]}, token("other")).json()
     assert "error" in r, r
 
 
@@ -609,7 +666,7 @@ def test_follow_ups_cancel_and_the_per_app_limit() -> None:
             assert "already has" in status_text(second), second
 
             # Another app on the same service account has slots of its own.
-            other_tok = token(client_id="sb-other!t42")
+            other_tok = token("other")
             other = (await call(c, "SendMessage", at_once(message({})), other_tok))["task"]
             assert state(other) != "TASK_STATE_REJECTED", other
             await until(lambda: len(fake.requests) == 2)
@@ -648,6 +705,83 @@ def test_v03_clients_still_work() -> None:
     assert fake.requests and fake.requests[0].country == "Brazil"
 
 
+def test_evidence_card_is_public() -> None:
+    r = client().get("/a2a/evidence/.well-known/agent-card.json")
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["name"] == "Evidence Agent"
+    assert card["url"] == "https://spark.example.com/a2a/evidence", card.get("url")
+    assert card["skills"][0]["id"] == "investigate-question"
+    flow = card["securitySchemes"]["oauth2"]["oauth2SecurityScheme"]["flows"]["clientCredentials"]
+    assert flow["tokenUrl"] == TOKEN_URL and list(flow["scopes"]) == ["evidence"], flow
+
+
+def test_a_question_becomes_one_investigation() -> None:
+    fake.reset()
+    params = {"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
+                          "parts": [{"text": "Where are credit checks done?"}]}}
+    r = rpc("SendMessage", params, token("evidence_only"), path="/a2a/evidence")
+    body = r.json()
+    assert r.status_code == 200 and "error" not in body, body
+    task = body["result"]["task"]
+    assert state(task) == "TASK_STATE_COMPLETED", task
+    assert fake.questions == [("Where are credit checks done?", [], False)], fake.questions
+    names = [a["name"] for a in task["artifacts"]]
+    assert names == ["answer", "evaluation"], names
+    answer = task["artifacts"][0]["parts"][0]["data"]
+    assert answer["state"] == "answered" and answer["claims"], answer
+    assert status_text(task).strip() == "Credit checks run at order entry.", status_text(task)
+    # A data part may restrict the corpus and switch memory on.
+    fake.reset()
+    task = send({"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER", "parts": [
+        {"data": {"question": "Which tickets touch 4.5.1.3?", "categories": ["sop"],
+                  "memory": True}, "mediaType": "application/json"}]}},
+                token("evidence_only"), path="/a2a/evidence")
+    assert state(task) == "TASK_STATE_COMPLETED", task
+    assert fake.questions == [("Which tickets touch 4.5.1.3?", ["SOP"], True)], fake.questions
+
+
+def test_evidence_refusals_and_failures() -> None:
+    fake.reset()
+    bad = {
+        "no question": [{"text": "  "}],
+        "too short": [{"text": "hi"}],
+        "malformed category": [{"data": {"question": "Credit checks?", "categories": ["no such!"]},
+                              "mediaType": "application/json"}],
+        "unknown field": [{"data": {"question": "Credit checks?", "user_id": 1},
+                           "mediaType": "application/json"}],
+    }
+    for name, parts in bad.items():
+        task = send({"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
+                                 "parts": parts}}, token(), path="/a2a/evidence")
+        assert state(task) == "TASK_STATE_REJECTED", f"{name}: {task}"
+    assert fake.questions == []
+    fake.mode = "fail"
+    task = send({"message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER",
+                             "parts": [{"text": "Where are credit checks done?"}]}},
+                token(), path="/a2a/evidence")
+    text = status_text(task)
+    assert state(task) == "TASK_STATE_FAILED" and "10.0.0.7" not in text, task
+    fake.reset()
+
+
+def test_each_agent_has_its_own_switch() -> None:
+    saved = os.environ["A2A_EVIDENCE_ENABLED"]
+    os.environ["A2A_EVIDENCE_ENABLED"] = ""
+    try:
+        assert client().get("/a2a/evidence/.well-known/agent-card.json").status_code == 404
+        assert rpc("GetTask", {"id": "x"}, token(), path="/a2a/evidence").status_code == 404
+        # The Copilot is untouched.
+        assert client().get("/a2a/fitgap/.well-known/agent-card.json").status_code == 200
+        assert client().get("/.well-known/agent-card.json").status_code == 200
+        assert rpc("GetTask", {"id": "x"}, token()).status_code == 200
+        # A key for the switched-off agent alone gets no token.
+        r = get_token("evidence_only")
+        assert r.status_code == 400 and r.json()["error"] == "invalid_scope", r.text
+    finally:
+        os.environ["A2A_EVIDENCE_ENABLED"] = saved
+
+
 def test_redaction_across_chunk_boundaries() -> None:
     from backend.agents.guardrails.middleware import RedactContactDetails
 
@@ -678,21 +812,26 @@ def test_redaction_across_chunk_boundaries() -> None:
 
 TESTS = [
     test_card_is_public_and_readable_by_both_versions,
+    test_the_first_address_still_works,
+    test_token_endpoint,
+    test_switching_a_key_off_renewing_or_deleting_it_ends_its_tokens,
     test_not_mounted_when_misconfigured,
     test_no_token_no_entry,
     test_bad_tokens_are_refused,
-    test_audience_as_xsuaa_writes_it,
-    test_people_only_through_the_allow_list,
-    test_unknown_keys_do_not_cause_a_fetch_per_request,
+    test_account_problems_are_one_sentence,
     test_body_limits,
     test_rate_limit,
     test_a_message_becomes_one_run,
-    test_a_listed_person_owns_their_run,
+    test_one_key_cannot_read_anothers_task,
     test_refusals_end_rejected,
     test_a_failed_run_ends_failed_without_internals,
     test_streaming,
     test_follow_ups_cancel_and_the_per_app_limit,
     test_v03_clients_still_work,
+    test_evidence_card_is_public,
+    test_a_question_becomes_one_investigation,
+    test_evidence_refusals_and_failures,
+    test_each_agent_has_its_own_switch,
     test_redaction_across_chunk_boundaries,
 ]
 

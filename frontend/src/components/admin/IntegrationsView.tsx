@@ -1,6 +1,7 @@
 /** Admin › Integrations: A2A in both directions.
  *
- *    Inbound      the Copilot's own A2A endpoint, for other agents to call:
+ *    Inbound      our own A2A agents (Fit-Gap Copilot, Evidence Agent) and the
+ *                 connection keys other agents call them with:
  *                 its status and Agent Card URL; "Set up" / "Edit" opens
  *                 InboundDialog.tsx. Saved settings win over A2A_* in .env and
  *                 apply without a restart.
@@ -24,7 +25,7 @@ import { Empty, MONO, Panel } from "../quality/parts";
 import ConnectionDialog from "./ConnectionDialog";
 import InboundDialog from "./InboundDialog";
 
-const STEP_LABEL = { settings: "Settings", token: "Token from XSUAA", card: "Agent Card", message: "Test question" };
+const STEP_LABEL = { settings: "Settings", token: "Token", card: "Agent Card", message: "Test question" };
 const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 
 function Status({ c }: { c: A2AConnection }) {
@@ -66,10 +67,11 @@ export default function IntegrationsView({ active }: { active: boolean }) {
                        onSaved={(inbound) => {
                          setData((d) => (d ? { ...d, inbound } : d));
                          setEditingInbound(false);
-                         setNotice(inbound.mounted ? "Saved. Other agents can call the Copilot now."
-                           : inbound.switched_on ? "Saved. The endpoint stays closed until the missing settings are added."
-                           : "Saved. The endpoint is switched off.");
-                       }} />
+                         setNotice(inbound.mounted ? "Saved. Other agents can call the agents that are switched on."
+                           : inbound.switched_on ? "Saved. The agents stay closed until the missing settings are added."
+                           : "Saved. Both agents are switched off.");
+                       }}
+                       onChanged={(inbound) => setData((d) => (d ? { ...d, inbound } : d))} />
       )}
 
       <Panel title="Agents the Copilot calls (A2A)" pad={false}
@@ -187,26 +189,43 @@ export default function IntegrationsView({ active }: { active: boolean }) {
 }
 
 // --- inbound ------------------------------------------------------------------
-// Only what an Admin acts on: whether other agents can call the Copilot, the
-// Agent Card URL to hand the BTP team once it is live, and the button that
-// opens the form (InboundDialog.tsx), which holds every setting.
+// Only what an Admin acts on: which of our agents other agents can call, the
+// Agent Card URLs to hand the BTP team once they are live, and the button
+// that opens the form (InboundDialog.tsx), which holds every setting and the
+// connection keys.
 
-function InboundCard({ inbound, onEdit }: { inbound: A2AInbound; onEdit: () => void }) {
+function CardLine({ label, url }: { label: string; url: string }) {
   const [copied, setCopied] = useState(false);
-  const configured = inbound.switched_on || Object.entries(inbound.fields).some(([k, f]) => k !== "enabled" && f.source !== "default");
-  const chip = inbound.mounted
-    ? <Chip size="small" color="success" label="Live" />
-    : inbound.switched_on
-      ? <Chip size="small" color="warning" label="Not finished" />
-      : <Chip size="small" variant="outlined" label="Off" />;
   const copy = () => {
-    void navigator.clipboard.writeText(inbound.card_url).then(() => {
+    void navigator.clipboard.writeText(url).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
   };
   return (
-    <Panel title="Fit-Gap Copilot as an A2A agent (inbound)"
+    <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 0.5 }}>
+      <Typography sx={{ fontSize: 14, fontWeight: 600, minWidth: 130 }}>{label}</Typography>
+      <Typography sx={{ fontFamily: MONO, fontSize: 13.5, wordBreak: "break-all" }}>{url}</Typography>
+      <Button size="small" startIcon={copied ? <CheckCircle2 size={14} /> : <Copy size={14} />} onClick={copy}>
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </Stack>
+  );
+}
+
+function InboundCard({ inbound, onEdit }: { inbound: A2AInbound; onEdit: () => void }) {
+  const configured = inbound.switched_on || inbound.keys.length > 0
+    || Object.entries(inbound.fields).some(([k, f]) => !["enabled", "evidence_enabled"].includes(k) && f.source !== "default");
+  const live = (["fitgap", "evidence"] as const).filter((a) => inbound.agents[a].mounted);
+  const keys = inbound.keys.filter((k) => k.active).length;
+  const chip = inbound.mounted
+    ? <Chip size="small" color="success" label="Live" />
+    : inbound.switched_on
+      ? <Chip size="small" color="warning" label="Not finished" />
+      : <Chip size="small" variant="outlined" label="Off" />;
+  return (
+    <Panel title="Our agents over A2A (inbound)"
+           hint={`${keys} connection key${keys === 1 ? "" : "s"}`}
            actions={<>{chip}
              <Button size="small" variant={inbound.mounted ? "outlined" : "contained"}
                      startIcon={inbound.mounted || configured ? <Pencil size={14} /> : <Plus size={14} />}
@@ -214,12 +233,12 @@ function InboundCard({ inbound, onEdit }: { inbound: A2AInbound; onEdit: () => v
                {inbound.mounted ? "Edit" : configured ? "Continue setup" : "Set up"}
              </Button></>}>
       {inbound.mounted ? (
-        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 1 }}>
-          <Typography sx={{ fontSize: 14 }}>Apps on SAP BTP can call the Copilot. Give them this Agent Card URL:</Typography>
-          <Typography sx={{ fontFamily: MONO, fontSize: 13.5, wordBreak: "break-all" }}>{inbound.card_url}</Typography>
-          <Button size="small" startIcon={copied ? <CheckCircle2 size={14} /> : <Copy size={14} />} onClick={copy}>
-            {copied ? "Copied" : "Copy"}
-          </Button>
+        <Stack spacing={1}>
+          <Typography sx={{ fontSize: 14 }}>
+            Apps on SAP BTP can call {live.map((a) => inbound.agents[a].label).join(" and ")}. Give them the Agent
+            Card URL and a connection key; tokens come from {inbound.token_url}.
+          </Typography>
+          {live.map((a) => <CardLine key={a} label={inbound.agents[a].label} url={inbound.agents[a].card_url} />)}
         </Stack>
       ) : inbound.switched_on ? (
         <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
@@ -228,8 +247,8 @@ function InboundCard({ inbound, onEdit }: { inbound: A2AInbound; onEdit: () => v
         </Typography>
       ) : (
         <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
-          {configured ? "Switched off. Other agents can't call the Copilot."
-            : "Let an app on SAP BTP call the Copilot. You need the XSUAA service key and the scope name from the BTP team."}
+          {configured ? "Switched off. Other agents can't call the Fit-Gap Copilot or the Evidence Agent."
+            : "Let an app on SAP BTP call the Fit-Gap Copilot and the Evidence Agent. You make its connection key here; no XSUAA is needed."}
         </Typography>
       )}
     </Panel>

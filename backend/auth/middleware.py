@@ -49,10 +49,35 @@ EXEMPT = frozenset({
     "/api/demo/login", "/api/demo/logout", "/api/demo/session",
 })
 
-# Where other agents call in over A2A (backend/agents/rollout/a2a.py). Only a
-# bearer token is accepted under it; see RequireUser._bearer. The Agent Card
-# at /.well-known/agent-card.json is outside it and needs no sign-in.
+# Where other agents call in over A2A: the Fit-Gap Copilot at /a2a/fitgap
+# (backend/agents/rollout/a2a.py) and the Evidence Agent at /a2a/evidence
+# (backend/agents/evidence/a2a.py). Only a bearer token is accepted under the
+# prefix; see RequireUser._bearer. Three paths under it are public: the token
+# endpoint, where a caller trades its connection key for a token
+# (backend/auth/oauth.py), and each agent's card. The Copilot's first
+# addresses still work for callers set up before /a2a/fitgap existed: its card
+# at /.well-known/agent-card.json (outside the prefix, so public anyway) and
+# its endpoint at /a2a itself.
 A2A_PREFIX = "/a2a"
+A2A_TOKEN_PATH = "/a2a/token"
+CARD_SUFFIX = "/.well-known/agent-card.json"
+FITGAP_PREFIX = "/a2a/fitgap"
+FITGAP_CARD_PATH = FITGAP_PREFIX + CARD_SUFFIX
+EVIDENCE_PREFIX = "/a2a/evidence"
+EVIDENCE_CARD_PATH = EVIDENCE_PREFIX + CARD_SUFFIX
+A2A_PUBLIC = frozenset({A2A_TOKEN_PATH, FITGAP_CARD_PATH, EVIDENCE_CARD_PATH})
+
+
+def a2a_agent(path: str) -> str | None:
+    """Which agent a path under the A2A prefix belongs to (an oauth.AGENTS
+    key), or None when the path is not under it."""
+    if path == EVIDENCE_PREFIX or path.startswith(EVIDENCE_PREFIX + "/"):
+        return "evidence"
+    # /a2a/fitgap, and the Copilot's first endpoint /a2a; anything else under
+    # the prefix is the Copilot's too, so no path there escapes the token check.
+    if path == A2A_PREFIX or path.startswith(A2A_PREFIX + "/"):
+        return "fitgap"
+    return None
 
 # What an account that must change its password may still reach.
 PASSWORD_CHANGE_OPEN = EXEMPT | {"/api/auth/password"}
@@ -120,8 +145,14 @@ class RequireUser:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if path == A2A_PREFIX or path.startswith(A2A_PREFIX + "/"):
-            await self._bearer(scope, receive, send)
+        if path in A2A_PUBLIC:
+            # The token endpoint and a card: no cookie, no token, no user.
+            scope.setdefault("state", {})["user"] = None
+            await self.app(scope, receive, send)
+            return
+        agent = a2a_agent(path)
+        if agent is not None:
+            await self._bearer(scope, receive, send, agent)
             return
         token = _cookie(scope)
         user = await anyio.to_thread.run_sync(resolve, token) if token else None
@@ -159,8 +190,8 @@ class RequireUser:
 
         await self.app(scope, receive, send)
 
-    async def _bearer(self, scope, receive, send):
-        """The A2A endpoint: a bearer token or nothing. A session cookie is
+    async def _bearer(self, scope, receive, send, agent: str):
+        """An A2A endpoint: a bearer token that may call `agent`, or nothing. A session cookie is
         ignored here on purpose -- this door is for other agents, and a
         browser that happens to be signed in must not open it for a page on
         another site.
@@ -186,7 +217,7 @@ class RequireUser:
                 return
         header = headers.get(b"authorization")
         outcome = await anyio.to_thread.run_sync(
-            bearer.resolve, header.decode("latin-1") if header is not None else None)
+            bearer.resolve, header.decode("latin-1") if header is not None else None, agent)
         if outcome.user is None:
             await _reply(send, 401, f"Unauthorized: {outcome.reason}.",
                          [(b"www-authenticate", b'Bearer realm="a2a"')])

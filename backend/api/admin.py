@@ -356,9 +356,11 @@ def runs(user_id: int | None = None, tool: str = "", limit: int = 50, before: st
 # Outbound: the agents the Copilot calls (backend/integrations/a2a_agents.py),
 # one connection each, stored in integration_settings with the secret
 # encrypted and never sent back (backend/integrations/settings.py).
-# Inbound: the Copilot's own A2A endpoint (backend/agents/rollout/a2a.py),
-# its settings saved here over the A2A_* lines in .env
-# (backend/integrations/inbound.py); it goes live without a restart.
+# Inbound: the application's own A2A agents, the Fit-Gap Copilot and the
+# Evidence Agent (backend/agents/a2a_server.py), their settings saved here
+# over the A2A_* lines in .env (backend/integrations/inbound.py), and the
+# connection keys callers sign in with (backend/auth/oauth.py). A change goes
+# live without a restart.
 
 _A2A_TEXT = {"name": 80, "description": 500, "card_url": 500, "token_url": 500,
              "client_id": 300, "scope": 300, "allowed_hosts": 500}
@@ -413,26 +415,43 @@ def _connection_state(c) -> dict:
 
 
 def _inbound_state() -> dict:
-    from backend.agents.rollout import a2a as endpoint
-    from backend.auth import bearer
+    from backend.agents import a2a_server
+    from backend.auth import oauth
+    from backend.auth.middleware import A2A_TOKEN_PATH
     from backend.integrations import inbound
 
     base = inbound.get("public_url").rstrip("/")
-    on = inbound.enabled()
     m = inbound.meta()
+    agents = {}
+    for name, mod in a2a_server.agents().items():
+        on = mod.enabled()
+        agents[name] = {
+            "label": oauth.AGENTS[name],
+            "switched_on": on,
+            # Live: the Gate lets requests through and mounts the routes on the first one.
+            "mounted": mod.live(),
+            "card_url": f"{base}{mod.CARD_PATH}" if base else "",
+            "endpoint": f"{base}{mod.ENDPOINT_PATH}" if base else "",
+        }
+    problems = inbound.problems()
+    try:
+        keys = oauth.list_clients()
+    except Exception:  # no database yet: show the page, without keys
+        keys = []
     return {
-        "switched_on": on,
-        # Live: the Gate lets requests through and mounts the routes on the first one.
-        "mounted": endpoint.live(),
-        "problems": endpoint.problems() if on else [],
-        "card_url": f"{base}/.well-known/agent-card.json" if base else "",
-        "endpoint": f"{base}/a2a" if base else "",
-        "scope": inbound.get("required_scope"),
-        "audience": inbound.get("audience"),
-        "token_url": inbound.get("token_url"),
+        # Kept for the panel's summary: any agent switched on / live.
+        "switched_on": any(a["switched_on"] for a in agents.values()),
+        "mounted": any(a["mounted"] for a in agents.values()),
+        "problems": problems if any(a["switched_on"] for a in agents.values()) else [],
+        "agents": agents,
+        "card_url": agents["fitgap"]["card_url"],
+        "endpoint": agents["fitgap"]["endpoint"],
+        "token_url": f"{base}{A2A_TOKEN_PATH}" if base else "",
+        "token_seconds": oauth.token_seconds(),
         "service_account": inbound.get("service_account"),
-        "allowed_people": len(bearer.allowed_users()),
-        "fields": {key: {"value": inbound.get(key) if key != "enabled" else on,
+        "keys": keys,
+        "fields": {key: {"value": inbound.get(key) if key not in inbound.SWITCHES.values()
+                         else inbound.get(key) != "",
                          "source": inbound.source(key), "env": env}
                    for key, (env, _) in inbound.FIELDS.items()},
         "updated_at": m.get("updated_at"),
@@ -443,30 +462,19 @@ def _inbound_state() -> dict:
 class InboundBody(BaseModel):
     """Blank text falls back to the A2A_* line in .env, if there is one."""
     enabled: bool = False
+    evidence_enabled: bool = False
     public_url: str = Field("", max_length=300)
-    jwks_url: str = Field("", max_length=500)
-    issuer: str = Field("", max_length=500)
-    audience: str = Field("", max_length=300)
-    required_scope: str = Field("", max_length=300)
-    token_url: str = Field("", max_length=500)
     service_account: str = Field("", max_length=150)
-    allowed_users: str = Field("", max_length=4000)
-    user_claim: str = Field("", max_length=100)
 
 
 def _inbound_values(body: InboundBody) -> dict:
     from urllib.parse import urlsplit
 
-    values: dict = {"enabled": body.enabled}
-    for key in InboundBody.model_fields:
-        if key == "enabled":
-            continue
-        v = " ".join(getattr(body, key).split()) if key != "allowed_users" else getattr(body, key).strip()
+    values: dict = {"enabled": body.enabled, "evidence_enabled": body.evidence_enabled}
+    for key in ("public_url", "service_account"):
+        v = " ".join(getattr(body, key).split())
         if v:
             values[key] = v
-    for key in ("jwks_url", "issuer", "token_url"):
-        if values.get(key) and urlsplit(values[key]).scheme != "https":
-            raise HTTPException(400, f"{key.replace('_', ' ')} must be an https URL")
     if values.get("public_url"):
         parts = urlsplit(values["public_url"])
         local = parts.hostname in ("localhost", "127.0.0.1", "::1")
@@ -475,14 +483,6 @@ def _inbound_values(body: InboundBody) -> dict:
         if parts.path.strip("/") or parts.query:
             raise HTTPException(400, "public URL must be the bare origin, such as https://spark.example.com")
         values["public_url"] = f"{parts.scheme}://{parts.netloc}"
-    if values.get("allowed_users"):
-        items = [i.strip() for i in values["allowed_users"].replace("\n", ",").split(",") if i.strip()]
-        for item in items:
-            who, sep, local = item.rpartition("=")
-            origin, colon, name = who.partition(":")
-            if not (sep and colon and origin.strip() and name.strip() and local.strip()):
-                raise HTTPException(400, f"people allowed: {item!r} should look like origin:user_name=local_username")
-        values["allowed_users"] = ", ".join(items)
     account = values.get("service_account")
     if account:
         user = store.get_user_by_username(store.connect(), account)
@@ -495,19 +495,84 @@ def _inbound_values(body: InboundBody) -> dict:
 
 @router.put("/integrations/inbound")
 def update_inbound(body: InboundBody, admin: dict = Depends(require_admin)) -> dict:
-    from backend.auth import bearer
     from backend.integrations import inbound, settings
 
     values = _inbound_values(body)
-    before = inbound.get("jwks_url")
     try:
         settings.save(inbound.NAME, values, by=admin.get("username", ""))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    if inbound.get("jwks_url") != before:
-        bearer.forget_keys()
-    store.log_event(admin, "a2a_inbound_updated", detail={"fields": sorted(values), "enabled": body.enabled})
+    store.log_event(admin, "a2a_inbound_updated",
+                    detail={"fields": sorted(values), "enabled": body.enabled,
+                            "evidence_enabled": body.evidence_enabled})
     return _inbound_state()
+
+
+# Connection keys: the client ID and secret a calling app trades for a token
+# at POST /a2a/token (backend/auth/oauth.py). The secret is shown once, in
+# the reply that makes it, and only its hash is kept.
+
+class KeyBody(BaseModel):
+    name: str = Field("", max_length=100)
+    agents: list[str] = Field(default_factory=list, max_length=10)
+
+
+class KeyPatch(BaseModel):
+    name: str | None = Field(None, max_length=100)
+    agents: list[str] | None = Field(None, max_length=10)
+    active: bool | None = None
+
+
+@router.post("/integrations/inbound/keys")
+def create_key(body: KeyBody, admin: dict = Depends(require_admin)) -> dict:
+    from backend.auth import oauth
+
+    try:
+        key, secret = oauth.create_client(body.name, body.agents, by=admin.get("username", ""))
+    except oauth.ClientError as exc:
+        raise HTTPException(400, str(exc))
+    store.log_event(admin, "a2a_key_created", detail={"client_id": key["client_id"],
+                                                      "name": key["name"], "agents": key["agents"]})
+    return {"key": key, "client_secret": secret, "inbound": _inbound_state()}
+
+
+@router.patch("/integrations/inbound/keys/{client_id}")
+def update_key(client_id: str, body: KeyPatch, admin: dict = Depends(require_admin)) -> dict:
+    from backend.auth import oauth
+
+    try:
+        key = oauth.update_client(client_id, name=body.name, agents=body.agents, active=body.active)
+    except oauth.ClientError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError:
+        raise HTTPException(404, "No such key.")
+    store.log_event(admin, "a2a_key_updated", detail={
+        "client_id": client_id, **{k: v for k, v in body.model_dump().items() if v is not None}})
+    return {"key": key, "inbound": _inbound_state()}
+
+
+@router.post("/integrations/inbound/keys/{client_id}/secret")
+def renew_key_secret(client_id: str, admin: dict = Depends(require_admin)) -> dict:
+    from backend.auth import oauth
+
+    try:
+        key, secret = oauth.new_secret(client_id)
+    except LookupError:
+        raise HTTPException(404, "No such key.")
+    store.log_event(admin, "a2a_key_secret_renewed", detail={"client_id": client_id})
+    return {"key": key, "client_secret": secret, "inbound": _inbound_state()}
+
+
+@router.delete("/integrations/inbound/keys/{client_id}")
+def delete_key(client_id: str, admin: dict = Depends(require_admin)) -> dict:
+    from backend.auth import oauth
+
+    try:
+        oauth.delete_client(client_id)
+    except LookupError:
+        raise HTTPException(404, "No such key.")
+    store.log_event(admin, "a2a_key_deleted", detail={"client_id": client_id})
+    return {"inbound": _inbound_state()}
 
 
 def _integrations() -> dict:

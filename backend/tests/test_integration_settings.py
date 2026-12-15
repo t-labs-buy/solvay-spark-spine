@@ -21,6 +21,7 @@ dropped at the end. The promises:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -240,12 +241,12 @@ def test_test_and_delete_are_logged() -> None:
 
 
 INBOUND = "/api/admin/integrations/inbound"
-CARD = "/.well-known/agent-card.json"
-GOOD = {"enabled": True, "public_url": "https://spark.example.com/",
-        "jwks_url": "https://t.authentication.eu10.hana.ondemand.com/token_keys",
-        "issuer": "https://t.authentication.eu10.hana.ondemand.com/oauth/token",
-        "audience": "spark-spine!t42", "required_scope": "spark-spine!t42.fitgap.run",
-        "service_account": "alice", "allowed_users": "sap.custom:maria@solvay.com=alice"}
+CARD = "/a2a/fitgap/.well-known/agent-card.json"
+FIRST_CARD = "/.well-known/agent-card.json"
+EVIDENCE_CARD = "/a2a/evidence/.well-known/agent-card.json"
+GOOD = {"enabled": True, "evidence_enabled": True, "public_url": "https://spark.example.com/",
+        "service_account": "alice"}
+KEYS = INBOUND + "/keys"
 
 
 def test_inbound_saved_on_the_page_goes_live_without_restart() -> None:
@@ -258,21 +259,28 @@ def test_inbound_saved_on_the_page_goes_live_without_restart() -> None:
     assert state["switched_on"] and state["mounted"] and state["problems"] == []
     assert state["fields"]["public_url"] == {"value": "https://spark.example.com", "source": "admin",
                                              "env": "A2A_PUBLIC_URL"}
-    assert state["allowed_people"] == 1
+    assert state["agents"]["evidence"]["mounted"] and state["token_url"] == "https://spark.example.com/a2a/token"
+    assert root.get(EVIDENCE_CARD).status_code == 200
     card = root.get(CARD)
     assert card.status_code == 200, card.text
-    assert "https://spark.example.com/a2a" in card.text
+    assert "https://spark.example.com/a2a/fitgap" in card.text
+    assert state["agents"]["fitgap"]["card_url"] == "https://spark.example.com" + CARD
+    assert '"https://spark.example.com/a2a"' in root.get(FIRST_CARD).text
     # A changed URL is what the next caller reads.
     assert root.put(INBOUND, json={**GOOD, "public_url": "https://other.example.com"}).status_code == 200
-    assert "https://other.example.com/a2a" in root.get(CARD).text
-    # Switched off on the page: gone again, though the routes stay mounted.
-    off = root.put(INBOUND, json={**GOOD, "enabled": False}).json()
+    assert "https://other.example.com/a2a/fitgap" in root.get(CARD).text
+    # One agent switched off: its card is gone, the other's stays.
+    half = root.put(INBOUND, json={**GOOD, "evidence_enabled": False}).json()
+    assert half["agents"]["fitgap"]["mounted"] and not half["agents"]["evidence"]["mounted"]
+    assert root.get(EVIDENCE_CARD).status_code == 404 and root.get(CARD).status_code == 200
+    # Both switched off on the page: gone again, though the routes stay mounted.
+    off = root.put(INBOUND, json={**GOOD, "enabled": False, "evidence_enabled": False}).json()
     assert not off["switched_on"] and not off["mounted"]
-    assert root.get(CARD).status_code == 404
+    assert root.get(CARD).status_code == 404 and root.get(FIRST_CARD).status_code == 404
     assert root.post("/a2a", json={}).status_code in (401, 404)
     events = store.connect().execute(
         "SELECT count(*) FROM activity_events WHERE action = 'a2a_inbound_updated'").fetchone()[0]
-    assert events == 3
+    assert events == 4
     # The saved row is not an outbound connection, and its name can't be taken.
     assert root.get(LIST).json()["connections"] == []
     assert root.post(A2A, json={**NEW, "id": "a2a_inbound"}).status_code == 409
@@ -281,23 +289,23 @@ def test_inbound_saved_on_the_page_goes_live_without_restart() -> None:
 
 def test_inbound_blank_falls_back_to_env() -> None:
     root = client("root")
-    os.environ["A2A_AUDIENCE"] = "from-env!t1"
+    os.environ["A2A_PUBLIC_URL"] = "https://env.example.com"
     try:
         f = root.put(INBOUND, json={"enabled": False}).json()["fields"]
-        assert f["audience"] == {"value": "from-env!t1", "source": "env", "env": "A2A_AUDIENCE"}
-        f = root.put(INBOUND, json={"enabled": False, "audience": "page!t2"}).json()["fields"]
-        assert f["audience"]["value"] == "page!t2" and f["audience"]["source"] == "admin"
+        assert f["public_url"] == {"value": "https://env.example.com", "source": "env",
+                                   "env": "A2A_PUBLIC_URL"}
+        f = root.put(INBOUND, json={"enabled": False,
+                                    "public_url": "https://page.example.com"}).json()["fields"]
+        assert f["public_url"]["value"] == "https://page.example.com" and f["public_url"]["source"] == "admin"
     finally:
-        os.environ.pop("A2A_AUDIENCE", None)
+        os.environ.pop("A2A_PUBLIC_URL", None)
         root.put(INBOUND, json={"enabled": False})
 
 
 def test_inbound_validation() -> None:
     root = client("root")
-    bad = [{"jwks_url": "http://t.example.com/token_keys"},
-           {"public_url": "http://spark.example.com"},
+    bad = [{"public_url": "http://spark.example.com"},
            {"public_url": "https://spark.example.com/app"},
-           {"allowed_users": "maria@solvay.com"},
            {"service_account": "nobody"},
            {"service_account": "root"}]
     for extra in bad:
@@ -307,13 +315,42 @@ def test_inbound_validation() -> None:
     root.put(INBOUND, json={"enabled": False})
 
 
+def test_connection_keys() -> None:
+    root, alice = client("root"), client("alice")
+    assert alice.post(KEYS, json={"name": "BTP app", "agents": ["fitgap"]}).status_code == 403
+    for bad in ({"name": "", "agents": ["fitgap"]}, {"name": "BTP app", "agents": []},
+                {"name": "BTP app", "agents": ["everything"]}):
+        assert root.post(KEYS, json=bad).status_code == 400, bad
+    made = root.post(KEYS, json={"name": "BTP app", "agents": ["evidence", "fitgap"]}).json()
+    key, secret = made["key"], made["client_secret"]
+    assert key["client_id"].startswith("spark-") and len(secret) > 30
+    # The secret is shown once and never listed.
+    listed = root.get(LIST).json()["inbound"]["keys"]
+    assert [k["client_id"] for k in listed] == [key["client_id"]]
+    assert secret not in json.dumps(root.get(LIST).json())
+    cid = key["client_id"]
+    out = root.patch(f"{KEYS}/{cid}", json={"agents": ["evidence"], "name": "BTP app (dev)"}).json()
+    assert out["key"]["agents"] == ["evidence"] and out["key"]["name"] == "BTP app (dev)"
+    assert root.patch(f"{KEYS}/{cid}", json={"active": False}).json()["key"]["active"] is False
+    renewed = root.post(f"{KEYS}/{cid}/secret").json()
+    assert renewed["client_secret"] != secret
+    assert alice.delete(f"{KEYS}/{cid}").status_code == 403
+    assert root.delete(f"{KEYS}/{cid}").status_code == 200
+    assert root.delete(f"{KEYS}/{cid}").status_code == 404
+    assert root.get(LIST).json()["inbound"]["keys"] == []
+    actions = {r[0] for r in store.connect().execute(
+        "SELECT action FROM activity_events WHERE action LIKE 'a2a_key_%'").fetchall()}
+    assert actions == {"a2a_key_created", "a2a_key_updated", "a2a_key_secret_renewed",
+                       "a2a_key_deleted"}, actions
+
+
 TESTS = [test_only_admins, test_empty_list_writes_nothing, test_create_and_take_effect,
          test_secret_kept_replaced_cleared, test_env_connection_listed_and_overridable,
          test_validation, test_no_key_no_secret, test_changed_key_means_unreadable_not_crash,
          test_test_and_delete_are_logged,
          # last: they create the settings table the first tests expect absent
          test_inbound_saved_on_the_page_goes_live_without_restart, test_inbound_blank_falls_back_to_env,
-         test_inbound_validation]
+         test_inbound_validation, test_connection_keys]
 
 
 def main() -> int:

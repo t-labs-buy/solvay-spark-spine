@@ -457,7 +457,7 @@ def check(c: Connection, question: str = "") -> dict:
     order = ["token", "card", "message"]
     try:
         token(c)
-        steps.append({"step": "token", "ok": True, "detail": "XSUAA issued a token"})
+        steps.append({"step": "token", "ok": True, "detail": "the token endpoint issued a token"})
         out["card"] = _run(_check_card(c))
         steps.append({"step": "card", "ok": True,
                       "detail": f"{out['card']['name']} at {', '.join(out['card']['endpoints'])}"})

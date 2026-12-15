@@ -2525,28 +2525,54 @@ export interface A2AConnection {
   updated_by: string;
 }
 
-export type InboundField = "enabled" | "public_url" | "jwks_url" | "issuer" | "audience" | "required_scope"
-  | "token_url" | "service_account" | "allowed_users" | "user_claim";
+export type InboundField = "enabled" | "evidence_enabled" | "public_url" | "service_account";
 
-/** The Copilot's own A2A endpoint, for other agents to call. Saved on the
+/** An agent this application offers over A2A, by its scope name. */
+export type InboundAgent = "fitgap" | "evidence";
+
+export interface InboundAgentState {
+  label: string;
+  switched_on: boolean;
+  /** Live: other agents can call it now. */
+  mounted: boolean;
+  card_url: string;
+  endpoint: string;
+}
+
+/** A connection key: the client ID a calling app trades, with its secret,
+ *  for a token at /a2a/token. The secret is shown once, when it is made. */
+export interface A2AKey {
+  client_id: string;
+  name: string;
+  agents: InboundAgent[];
+  active: boolean;
+  created_at: string | null;
+  created_by: string;
+  last_used_at: string | null;
+}
+
+/** The application's own A2A agents, for other agents to call. Saved on the
  *  Admin page over the A2A_* lines in .env; a blank field falls back to .env. */
 export interface A2AInbound {
   fields: Record<InboundField, { value: string | boolean; source: SettingSource; env: string }>;
   updated_at: string | null;
   updated_by: string;
+  /** Any agent switched on / live. */
   switched_on: boolean;
   mounted: boolean;
   problems: string[];
+  agents: Record<InboundAgent, InboundAgentState>;
   card_url: string;
   endpoint: string;
-  scope: string;
-  audience: string;
   token_url: string;
+  token_seconds: number;
   service_account: string;
-  allowed_people: number;
+  keys: A2AKey[];
 }
 
-export type InboundSave = { enabled: boolean } & Partial<Record<Exclude<InboundField, "enabled">, string>>;
+export type InboundSave = { enabled: boolean; evidence_enabled: boolean; public_url?: string; service_account?: string };
+
+export interface A2AKeyMade { key: A2AKey; client_secret: string; inbound: A2AInbound }
 
 export interface Integrations {
   inbound: A2AInbound;
@@ -2682,6 +2708,17 @@ export const admin = {
   integrations: () => fetch("/api/admin/integrations").then((r) => json<Integrations>(r)),
   updateInbound: (body: InboundSave) =>
     fetch("/api/admin/integrations/inbound", jsonBody("PUT", body)).then((r) => json<A2AInbound>(r)),
+  createKey: (body: { name: string; agents: InboundAgent[] }) =>
+    fetch("/api/admin/integrations/inbound/keys", jsonBody("POST", body)).then((r) => json<A2AKeyMade>(r)),
+  updateKey: (clientId: string, body: { name?: string; agents?: InboundAgent[]; active?: boolean }) =>
+    fetch(`/api/admin/integrations/inbound/keys/${encodeURIComponent(clientId)}`, jsonBody("PATCH", body))
+      .then((r) => json<{ key: A2AKey; inbound: A2AInbound }>(r)),
+  renewKeySecret: (clientId: string) =>
+    fetch(`/api/admin/integrations/inbound/keys/${encodeURIComponent(clientId)}/secret`, { method: "POST" })
+      .then((r) => json<A2AKeyMade>(r)),
+  deleteKey: (clientId: string) =>
+    fetch(`/api/admin/integrations/inbound/keys/${encodeURIComponent(clientId)}`, { method: "DELETE" })
+      .then((r) => json<{ inbound: A2AInbound }>(r)),
   createA2A: (body: A2AConnectionSave) =>
     fetch("/api/admin/integrations/a2a", jsonBody("POST", body)).then((r) => json<A2AConnection>(r)),
   updateA2A: (id: string, body: A2AConnectionSave) =>

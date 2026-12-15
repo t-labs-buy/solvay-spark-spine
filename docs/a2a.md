@@ -1,126 +1,127 @@
-# The Fit-Gap Copilot over A2A
+# Our agents over A2A: the Fit-Gap Copilot and the Evidence Agent
 
-Another agent, such as an app on SAP BTP, can now run a Fit-to-Standard analysis without
-going through this application's pages or its session cookie. It reads the Copilot's
-**Agent Card**, a public JSON file that describes the agent and how to call it, and then
-sends one A2A message (A2A is the Agent2Agent protocol, a2a-protocol.org) that carries
-the parameters and the documents. It follows the task until it ends, and gets the
-As-Is model, the quality gates, the analysis and the scores back as JSON.
+Another agent, such as an app on SAP BTP, can call two of this application's agents
+without going through its pages or its session cookie. It reads an agent's **Agent
+Card**, a public JSON file that describes the agent and how to call it, gets a token,
+and sends one A2A message (A2A is the Agent2Agent protocol, a2a-protocol.org). It
+follows the task until it ends and gets the results back as JSON.
 
-The A2A endpoint drives the same `orchestrator.run()` that the page drives, so a run
-started over A2A gets the same guardrails, the same quality gates and the same history
-entry. Its owner is the account the caller's token maps to.
+- **The Fit-Gap Copilot** runs a Fit-to-Standard analysis: the message carries the
+  parameters and the documents, and the As-Is model, quality gates, analysis and scores
+  come back.
+- **The Evidence Agent** answers one question from the corpus and the knowledge graph:
+  claims, each with quoted evidence and a support score.
+
+Each endpoint drives the same code as its page, so a run started over A2A gets the same
+guardrails and the same history entry. Its owner is the service account.
 
 | Route | Auth | What it does |
 |---|---|---|
-| `GET /.well-known/agent-card.json` | none | The card: name, skill, endpoint, security scheme. It lists the endpoint for 1.0 and for 0.3, so clients of either version can read it |
-| `POST /a2a` | XSUAA bearer token | JSON-RPC 2.0, A2A 1.0 (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`, `ListTasks`). The 0.3 names (`message/send`, `message/stream`, `tasks/get`, `tasks/cancel`) also work |
+| `POST /a2a/token` | a connection key | OAuth 2.0 client credentials: trades a key's client ID and secret for a short-lived token |
+| `GET /a2a/fitgap/.well-known/agent-card.json` | none | The Fit-Gap Copilot's card |
+| `POST /a2a/fitgap` | token with scope `fitgap` | The Fit-Gap Copilot: JSON-RPC 2.0, A2A 1.0 (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`, `ListTasks`). The 0.3 names (`message/send`, `message/stream`, `tasks/get`, `tasks/cancel`) also work |
+| `GET /.well-known/agent-card.json`, `POST /a2a` | as above | The Copilot's first address, from when it was the only agent. Both still work for callers set up against them; this card points at `/a2a`. The two endpoints share one task store |
+| `GET /a2a/evidence/.well-known/agent-card.json` | none | The Evidence Agent's card |
+| `POST /a2a/evidence` | token with scope `evidence` | The Evidence Agent, with the same methods |
 
-The code is in `backend/agents/rollout/a2a.py` (the card, the executor and the request
-handler), `backend/auth/bearer.py` (the token check) and `backend/auth/middleware.py`
-(the door: body size, token, rate limit). `backend/tests/test_a2a.py` tests both. Run
-it with `python backend/tests/test_a2a.py`.
+Both cards list their endpoint for 1.0 and for 0.3, so clients of either version can read
+them, and both name `/a2a/token` as their OAuth token URL.
+
+The code: `backend/agents/a2a_server.py` (the gate, the token endpoint, mounting),
+`backend/agents/rollout/a2a.py` and `backend/agents/evidence/a2a.py` (each agent's card
+and executor), `backend/auth/oauth.py` (connection keys and tokens),
+`backend/auth/bearer.py` (the token check) and `backend/auth/middleware.py` (the door:
+body size, token, rate limit). `backend/tests/test_a2a.py` tests all of it. Run it with
+`python backend/tests/test_a2a.py`.
+
+## How a caller signs in
+
+This application is its own small OAuth server. No XSUAA instance is involved.
+
+1. An Admin makes a **connection key** on **Admin › Integrations** (*Edit* on the inbound
+   panel, then *Connection keys*), names the calling app, and ticks the agents it may call.
+   The page shows the client ID and the secret **once**. Only a scrypt hash of the secret is
+   kept, as for passwords.
+2. The caller asks for a token:
+
+   ```http
+   POST /a2a/token
+   Authorization: Basic base64(<client_id>:<client_secret>)
+   Content-Type: application/x-www-form-urlencoded
+
+   grant_type=client_credentials
+   ```
+
+   The ID and secret may also go in the form body as `client_id` and `client_secret`. An
+   optional `scope` (`fitgap`, `evidence`, or both, space-separated) asks for less than the
+   key may do. The reply is `{"access_token", "token_type": "Bearer", "expires_in", "scope"}`.
+   A token lasts `A2A_TOKEN_SECONDS` (default 3600).
+3. The caller sends the token as `Authorization: Bearer <token>` to the agent's endpoint. A
+   token whose scope lacks that agent is refused there.
+
+Tokens are random strings, stored only as SHA-256 hashes, and checked by a lookup. So
+switching a key off, giving it a new secret or deleting it ends its tokens on the next
+request. Errors follow RFC 6749: `invalid_client` (401) for a wrong ID or secret or a
+switched-off key, `unsupported_grant_type` and `invalid_scope` (400). After ten failed
+attempts in a minute, a client ID is refused for the rest of that minute.
+
+**On SAP BTP**, a Destination does all of this. Create one with these values:
+
+| Field | Value |
+|---|---|
+| URL | the public URL, such as `https://solvay-sparkai.ivolve.cloud` |
+| Proxy Type | `Internet` |
+| Authentication | `OAuth2ClientCredentials` |
+| Token Service URL | `<public URL>/a2a/token` |
+| Client ID, Client Secret | from the connection key |
+
+The calling app gets its token from the Destination service and never holds the secret
+itself.
 
 ## Switching it on
 
-There are two places to set this up, and they can be mixed. **Admin › Integrations**
-has an *Edit* button on the inbound panel: a form with the same three stops as the
-panel (the app on SAP BTP, XSUAA sign-in, the Copilot). The sign-in asks only for what
-the BTP team sends: the **XSUAA URL** (the service key's `url`), the **xsappname** and
-the **scope name**. From them the form works out `A2A_JWKS_URL` (`<url>/token_keys`),
-`A2A_ISSUER` and `A2A_TOKEN_URL` (`<url>/oauth/token`), `A2A_AUDIENCE` (the xsappname)
-and `A2A_REQUIRED_SCOPE` (`<xsappname>.<scope name>`). *Paste the service key instead*
-fills the first two from the key's JSON. A value saved there wins over the matching `A2A_*` line in
+The inbound panel's *Edit* form has three stops: the app on SAP BTP (the account calls run
+as), the token URL, and our agents (the public URL and one switch per agent). Below them
+are the connection keys. A value saved there wins over the matching `A2A_*` line in
 `.env`, and a field left blank falls back to `.env` again
 (`backend/integrations/inbound.py`). Saved settings apply to the next call, with no
-restart: the routes are added the first time they're needed, and a gate answers 404
-for the card and `/a2a` while the endpoint is switched off or incomplete. Every save is
-in the activity log as `a2a_inbound_updated`. Nothing here is secret, so nothing is
-encrypted: the Copilot checks tokens against XSUAA's public keys.
+restart: an agent's routes are added the first time they're needed, and a gate answers 404
+for its card and endpoint while it is switched off or incomplete. Every save and every key
+change is in the activity log (`a2a_inbound_updated`, `a2a_key_created`, `a2a_key_updated`,
+`a2a_key_secret_renewed`, `a2a_key_deleted`).
 
-Switching it on isn't enough on its own. If a required setting below is missing, or the
-public URL isn't a bare https origin, the endpoint stays closed and the panel lists what
-is missing (at startup the log says the same: `A2A is switched on but the A2A endpoint is
-NOT mounted: …`). The rest of the application runs as usual, and no card goes out
-pointing callers at something they can't use. `.env.example` lists every setting:
+If a required setting is missing, or the public URL isn't a bare https origin, the
+endpoints stay closed and the panel lists what's missing. The rest of the application runs
+as usual. `.env.example` lists every setting:
 
 | Setting | Purpose |
 |---|---|
-| `A2A_ENABLED=1` | Mount the two routes |
-| `A2A_PUBLIC_URL` | **Required.** The origin callers use, such as `https://solvay-sparkai.ivolve.cloud`, with no path. The card advertises `<this>/a2a`. Plain http is allowed only for localhost |
-| `A2A_JWKS_URL` | **Required.** XSUAA's signing keys, `https://<subdomain>.authentication.<region>.hana.ondemand.com/token_keys`, over https. This is the only place keys come from: the code never follows the `jku` header in a token. The keys are cached for 10 minutes, and a token naming an unknown key triggers at most one refresh a minute |
-| `A2A_ISSUER` | **Required.** The expected `iss`, which pins the XSUAA tenant. Copy it from a decoded token, usually `…/oauth/token` |
-| `A2A_AUDIENCE` | **Required.** This app's xsappname as it appears in `aud`, such as `spark-spine!t42` |
-| `A2A_REQUIRED_SCOPE` | **Required.** The **full** scope, such as `spark-spine!t42.fitgap.run`. The match is exact, so another app's `….fitgap.run` doesn't pass |
-| `A2A_TOKEN_URL` | Shown on the card, so callers know where to get a token |
-| `A2A_SERVICE_ACCOUNT` | The account that client-credentials tokens map to. If it's unset, those tokens are refused |
-| `A2A_ALLOWED_USERS` | The people whose tokens may act as themselves, written as `origin:user_name=local_username` and comma-separated, for example `sap.custom:maria.silva@solvay.com=maria`. See below |
-| `A2A_USER_CLAIM` | The claim that names a person (default `user_name`) |
+| `A2A_ENABLED=1` | Switch the Fit-Gap Copilot on |
+| `A2A_EVIDENCE_ENABLED=1` | Switch the Evidence Agent on |
+| `A2A_PUBLIC_URL` | **Required.** The origin callers use, such as `https://solvay-sparkai.ivolve.cloud`, with no path. Plain http is allowed only for localhost |
+| `A2A_SERVICE_ACCOUNT` | **Required.** The account every key's calls run as |
+| `A2A_TOKEN_SECONDS` | How long a token lasts (default 3600) |
 | `A2A_MAX_UPLOAD_MB` | Total document size per message (default 50). The request limit at the door is this as base64, plus 2 MB |
-| `A2A_MAX_RUNS_PER_CALLER` | Runs one calling app (one OAuth client) may have in progress at once (default 2) |
-| `A2A_MAX_REQUESTS_PER_MINUTE` | Requests per calling app per minute (default 120). Above it, the endpoint answers 429 with `Retry-After` |
+| `A2A_MAX_RUNS_PER_CALLER` | Runs one connection key may have in progress at once, per agent (default 2) |
+| `A2A_MAX_REQUESTS_PER_MINUTE` | Requests per connection key per minute (default 120). Above it, the endpoint answers 429 with `Retry-After` |
 
 Create the service account on the Admin page as an ordinary user, not an Admin. Then sign
 in as it once and choose its own password: an account that's still on an Admin-chosen
 password is held, and the endpoint refuses tokens for it until the password changes. Its
-runs show up in its own history.
-
-### Which account a token becomes
-
-A token never becomes an account because a name happens to match.
-
-- **A client-credentials token** (one that names no person) becomes `A2A_SERVICE_ACCOUNT`.
-- **A token that names a person** (from `OAuth2UserTokenExchange`) becomes an account only
-  if `A2A_ALLOWED_USERS` lists that person, under their identity provider (the token's
-  `origin` claim, such as `sap.custom` for IAS) and their user name. The user name is
-  matched with case ignored. Anyone not listed is refused, even when a local account has
-  the same name. An identity-provider user called `root` never becomes the local Admin
-  `root`.
-- **An Admin account is always refused**, whether a person's token or the service account
-  maps to it. An Admin can see everyone's runs, which is more than any caller needs.
+runs show up in its own history. Every key runs as this one account, but a task belongs to
+the key that started it, so one calling app can't read or cancel another's tasks.
 
 A refused token gets one sentence ("the token's identity is not allowed to call this
-agent") whatever the reason, so a valid token can't be used to find out which accounts
-exist. The log has the precise reason. Problems with the token itself (expired, wrong
-scope, wrong issuer) are reported as such, because the caller can fix them.
+agent") for every problem with the account, so a valid token can't be used to find out
+which accounts exist. The log has the precise reason. Problems with the token itself
+(unknown, expired, not for this agent) are reported as such, because the caller can fix
+them.
 
-## The BTP side
-
-**XSUAA.** The Copilot's own XSUAA instance defines the scope and grants it to the
-caller. In `xs-security.json`:
-
-```json
-{
-  "xsappname": "spark-spine",
-  "tenant-mode": "dedicated",
-  "scopes": [{
-    "name": "$XSAPPNAME.fitgap.run",
-    "description": "Start and follow Fit-Gap Copilot analyses",
-    "grant-as-authority-to-apps": ["$XSSERVICENAME(<caller-xsuaa-instance>)"]
-  }],
-  "role-templates": [{
-    "name": "FitGapCaller",
-    "scope-references": ["$XSAPPNAME.fitgap.run"]
-  }]
-}
-```
-
-The calling app accepts the grant with `"authorities": ["$XSAPPNAME(application,spark-spine).fitgap.run"]`
-in its own `xs-security.json`. Use that for client credentials. When runs should belong to
-the signed-in person, use `foreign-scope-references` and a role collection instead.
-Check this syntax against the current SAP documentation before you rely on it.
-
-**Destination.** In the BTP cockpit, create a destination named `FITGAP_COPILOT` with the
-URL `A2A_PUBLIC_URL` and the authentication `OAuth2ClientCredentials` (or
-`OAuth2UserTokenExchange`), using the token URL, client ID and secret from the caller's
-XSUAA binding. The calling app gets its token from the Destination service and never
-holds the secret itself.
-
-## One call
+## One call to the Fit-Gap Copilot
 
 ```http
-POST /a2a
-Authorization: Bearer <XSUAA token>
+POST /a2a/fitgap
+Authorization: Bearer <token from /a2a/token>
 A2A-Version: 1.0
 Content-Type: application/json
 
@@ -175,6 +176,33 @@ send a new message without a `taskId`.
 (411), a request larger than the limit (413), no valid token (401), and too many
 requests (429).
 
+## One call to the Evidence Agent
+
+```http
+POST /a2a/evidence
+Authorization: Bearer <token from /a2a/token>
+A2A-Version: 1.0
+Content-Type: application/json
+
+{ "jsonrpc": "2.0", "id": "1", "method": "SendMessage",
+  "params": { "message": {
+    "messageId": "7a2d…", "role": "ROLE_USER",
+    "parts": [ { "text": "Which tickets are linked to process 4.5.1.3?" } ] } } }
+```
+
+The question is the text part, or `question` in a data part, which may also set
+`categories` (restrict the corpus, as on the page; empty means all) and `memory` (let the
+investigation use what earlier ones found). The endpoint rejects any other field.
+
+**What comes back.** A status update as each engine is queried, then the JSON artifact
+`answer` (`state`, `answer`, `claims` with their quoted evidence, `open_questions`,
+`limits`) and, when it was scored, `evaluation`. The task ends `completed` with the
+answer's text and the `run_id`, which also appears in the Evidence Agent's history. A
+question it can't take (too short, a malformed category, an unknown field) ends
+`rejected`; a run that breaks ends `failed`, with the run id but not the exception's text.
+An investigation takes a minute or two: stream it, or send `"configuration":
+{"returnImmediately": true}` and poll `GetTask`.
+
 ## Known limits
 
 - **Tasks live in memory.** A restart forgets the A2A tasks, but not the runs, which
@@ -186,7 +214,7 @@ requests (429).
 - **The limits are per process**, like the task store: the run slots and the request
   window live in memory.
 - **Deployment, not code:** the proxy in front of the app has to pass
-  `/.well-known/agent-card.json` and `/a2a` at the root of the host, with a read timeout
+  `/a2a` and everything under it, and `/.well-known/agent-card.json`, at the root of the host, with a read timeout
   longer than the 15 s keep-alive. It also has to allow bodies up to the limit above
   (nginx's `client_max_body_size`).
 

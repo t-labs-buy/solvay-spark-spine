@@ -11,10 +11,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Two values we need from BTP — Fit-Gap Copilot over A2A</title>
+    <title>Connect your BTP app to our agents — Fit-Gap Copilot and Evidence Agent over A2A</title>
     <!-- One sentence: shown under the link when the page is shared in chat or
          email, and in search results. -->
-    <meta name="description" content="What the Fit-Gap Copilot needs from the BTP subaccount (the XSUAA url and xsappname, plus a fitgap.run scope) so a BTP app can call it over A2A, and why neither value is a secret." />
+    <meta name="description" content="For the SAP BTP team: the connection key we send, the one Destination to create, a first call, and what each error means." />
     <!-- "JetBrainsMono Nerd Font" is used when the reader has it installed;
          everyone else gets the same design, JetBrains Mono, from Google Fonts. -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1736,21 +1736,18 @@
     </button>
     <main>
       <header class="page-head">
-        <p class="eyebrow">Fit-Gap Copilot · A2A on SAP BTP</p>
-        <h1>Two values we need from BTP</h1>
+        <p class="eyebrow">Fit-Gap Copilot · Evidence Agent · A2A on SAP BTP</p>
+        <h1>Connect your BTP app to our agents</h1>
         <p class="lede">
-          A BTP app is going to call our Fit-Gap Copilot agent. The Copilot is
-          already deployed and ready; it only lets a call in once it can check
-          the caller's XSUAA token. For that it needs two values from the BTP
-          subaccount, and one small addition to the calling app's
-          <code>xs-security.json</code>. This page says what they are, why
-          they're safe to share, and where to find them.
+          A BTP app can call two of our agents over A2A: the Fit-Gap Copilot and the Evidence Agent. You need
+          nothing from your XSUAA and no change to your <code>xs-security.json</code>: we send you a connection
+          key, and you put it in one Destination. This page says what you get, what to set up, and how to check it.
         </p>
         <div class="meta-strip">
-          <span><strong>For</strong> — whoever owns the BTP subaccount, or builds the calling app</span>
-          <span><strong>Needs first</strong> — access to the BTP cockpit for that subaccount</span>
-          <span><strong>Agent</strong> — <a href="https://solvay-sparkai.ivolve.cloud/.well-known/agent-card.json">solvay-sparkai.ivolve.cloud</a></span>
-          <span><strong>New to BTP?</strong> — <a href="xsuaa-explained.html">XSUAA, xsappname and xs-security.json, explained</a></span>
+          <span><strong>For</strong> — whoever builds the calling app, or owns its BTP subaccount</span>
+          <span><strong>Needs first</strong> — access to the subaccount's Destinations</span>
+          <span><strong>Server</strong> — solvay-sparkai.ivolve.cloud</span>
+          <span><strong>New to this?</strong> — <a href="a2a-sign-in-explained.html">Keys, tokens and Agent Cards, explained</a></span>
         </div>
       </header>
 
@@ -1758,244 +1755,213 @@
         <nav class="sidebar" aria-label="Sections">
           <div class="sidebar-head">
             <span class="label">Contents</span>
-            <button
-              class="sidebar-toggle"
-              id="sidebarToggle"
-              type="button"
-              aria-expanded="true"
-              aria-label="Minimize sidebar"
-              title="Minimize sidebar"
-            >
-              «
-            </button>
+            <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-expanded="true"
+                    aria-label="Minimize sidebar" title="Minimize sidebar">«</button>
           </div>
         </nav>
         <div class="content">
-          <section class="phase" id="why">
+
+          <section class="phase" id="what">
             <span class="phase-tag">Background</span>
-            <h2>Why the Copilot needs anything from BTP at all</h2>
+            <h2>What your app can call</h2>
+            <div class="cards">
+              <div class="card">
+                <span class="card-title">Fit-Gap Copilot</span>
+                Send a country's As-Is documents and the analysis parameters; get back the As-Is model, the quality
+                gates, the Fit-to-Standard analysis and the scores.
+                <br><code>/a2a/fitgap/.well-known/agent-card.json</code>
+              </div>
+              <div class="card">
+                <span class="card-title">Evidence Agent</span>
+                Send one question; get back an answer made of claims, each with the passages that support it and a
+                support score.
+                <br><code>/a2a/evidence/.well-known/agent-card.json</code>
+              </div>
+            </div>
             <p>
-              When the BTP app calls the Copilot, it shows a token, a kind of
-              signed pass. BTP's sign-in service, XSUAA (the Extended Services
-              for User Account and Authentication), issues that pass. The
-              Copilot doesn't run on BTP, so it can't simply trust BTP's word
-              for who is calling. Before it lets a call in, it checks the pass
-              itself.
+              Each Agent Card is a public JSON file that tells an A2A client where to send its request and where to
+              get a token. Open one in a browser to see it. Every run your app starts lands in our application's
+              history, under the account <code>a2a-service</code>, so people on our side can read it too.
             </p>
+            <h3>How your app gets in</h3>
             <div class="flow">
               <div class="flow-col">
-                <div class="flow-role">Calling app</div>
+                <div class="flow-role">Your side</div>
                 <div class="flow-box">
                   <strong>Your BTP app</strong>
-                  <span>Asks XSUAA for a pass, then calls the Copilot with it.</span>
+                  <span>Asks the Destination service for a token, then calls the agent with it.</span>
                 </div>
               </div>
-              <div class="flow-arrow a2"><span class="lbl">asks for a pass</span></div>
+              <div class="flow-arrow a1"><span class="lbl">client ID + secret</span></div>
               <div class="flow-col">
-                <div class="flow-role">Issuer</div>
+                <div class="flow-role">Our server</div>
                 <div class="flow-box">
-                  <strong>XSUAA</strong>
-                  <span>Signs the pass, naming the app it's for and what it allows.</span>
+                  <strong>/a2a/token</strong>
+                  <span>Checks the key and returns a token that lasts an hour.</span>
                 </div>
               </div>
-              <div class="flow-arrow a1"><span class="lbl">pass travels with the call</span></div>
+              <div class="flow-arrow a1"><span class="lbl">Bearer token</span></div>
               <div class="flow-col flow-main">
-                <div class="flow-role">Agent</div>
+                <div class="flow-role">Our server</div>
                 <div class="flow-box">
-                  <strong>Fit-Gap Copilot</strong>
+                  <strong>The agent</strong>
                   <ol>
-                    <li>Checks who signed the pass.</li>
-                    <li>Checks who the pass is for.</li>
-                    <li>Only then runs the analysis.</li>
+                    <li>Checks the token is ours and still valid.</li>
+                    <li>Checks your key may call this agent.</li>
+                    <li>Runs the request and streams the result back.</li>
                   </ol>
                 </div>
               </div>
             </div>
-            <p>Those two checks are where the two values come from.</p>
-            <div class="cards">
-              <div class="card">
-                <span class="card-title">1 · Who signed the pass</span>
-                The Copilot fetches XSUAA's public signing keys from a web
-                address and checks the pass's signature against them. That's
-                why it needs <strong>XSUAA's address</strong>, the
-                <code>url</code>.
-              </div>
-              <div class="card">
-                <span class="card-title">2 · Who the pass is for</span>
-                Every pass names the app it was issued for, and the permission
-                it grants. That's why the Copilot needs <strong>that app's name
-                in XSUAA</strong>, called the <code>xsappname</code>.
-              </div>
-            </div>
             <div class="why">
-              <span class="label">Why it's safe to share these</span>
+              <span class="label">If you set up XSUAA for us before</span>
               <p>
-                Neither value is a secret. Both are addresses and names, not
-                passwords: anyone who calls XSUAA can see the first, and the
-                second appears inside every pass XSUAA issues. The client
-                secret stays inside BTP, and the Copilot server never sees it.
+                An earlier version asked for your XSUAA URL, your xsappname and a <code>fitgap.run</code> scope.
+                Our server no longer reads XSUAA tokens, so that scope is no longer used; you can remove it from
+                your <code>xs-security.json</code> whenever it suits you. Point your Destination at our token URL
+                instead, as below. The Copilot's first addresses, <code>/.well-known/agent-card.json</code> and
+                <code>/a2a</code>, still work, so you needn't change URLs your app already uses.
               </p>
-            </div>
-            <div class="why">
-              <span class="label">New to XSUAA?</span>
-              <a href="xsuaa-explained.html">XSUAA, xsappname and
-              xs-security.json, explained</a> starts from zero. It explains
-              each word, shows the whole pipeline in a diagram, and lists the
-              steps in plain English.
             </div>
           </section>
 
-          <section class="phase" id="ask">
-            <span class="phase-tag">The request</span>
-            <h2>What we need from you</h2>
+          <section class="phase" id="get">
+            <span class="phase-tag">Step 1</span>
+            <h2>What we send you</h2>
             <div class="phase-meta">
-              <span class="chip">Who — <strong>BTP subaccount owner or app developer</strong></span>
+              <span class="chip">Who — <strong>the Fit-Gap Copilot team</strong></span>
+            </div>
+            <div class="tablewrap">
+              <table>
+                <thead><tr><th>Item</th><th>Example</th><th>Secret?</th></tr></thead>
+                <tbody>
+                  <tr><td>Client ID</td><td><code>spark-3f9a1c2b7d4e</code></td><td>No</td></tr>
+                  <tr><td>Client secret</td><td>a 43-character random string</td><td><strong>Yes</strong>, sent through a separate, secure channel</td></tr>
+                  <tr><td>Token URL</td><td><code>https://solvay-sparkai.ivolve.cloud/a2a/token</code></td><td>No</td></tr>
+                  <tr><td>Agents your key may call</td><td>Fit-Gap Copilot, Evidence Agent, or both</td><td>No</td></tr>
+                </tbody>
+              </table>
             </div>
             <p>
-              We're connecting a BTP app to our Fit-Gap Copilot agent over the
-              A2A (Agent2Agent) protocol. The Copilot checks XSUAA tokens and
-              needs two non-secret values, plus one setup step:
+              We make one key per calling app. Tell us which app it's for, and which agents it should reach. If you
+              have a dev and a production app, ask for two keys: then we can switch one off without touching the
+              other.
             </p>
-            <ol class="steps">
-              <li>
-                <strong>The XSUAA <code>url</code></strong> of the subaccount,
-                from the app's XSUAA binding or service key. It looks like
-                <code>https://&lt;subdomain&gt;.authentication.&lt;region&gt;.hana.ondemand.com</code>.
-              </li>
-              <li>
-                <strong>The <code>xsappname</code></strong> that the tokens will
-                be issued for. It looks like <code>fitgap-copilot!t12345</code>.
-              </li>
-              <li>
-                <strong>A scope named <code>fitgap.run</code></strong> in that
-                app's <code>xs-security.json</code>, so that client-credentials
-                tokens carry <code>&lt;xsappname&gt;.fitgap.run</code>.
-              </li>
-            </ol>
             <div class="warn">
-              <span class="label">Please don't send the client secret</span>
+              <span class="label">The secret is a password</span>
               <p>
-                We don't need it, and it shouldn't leave BTP. The same goes for
-                the <code>clientid</code> and for any token itself: a token
-                works as a password until it expires.
-              </p>
-            </div>
-
-            <h3>Where to find the two values</h3>
-            <p>
-              Both sit in the XSUAA instance the calling app is bound to. In
-              the BTP cockpit, open the subaccount, go to
-              <strong>Instances and Subscriptions</strong>, select the XSUAA
-              instance and open one of its <strong>service keys</strong> (or
-              create one). The key is a JSON document; we need only these two
-              fields from it:
-            </p>
-            <pre class="language-json">
-{
-  "url": "https://&lt;subdomain&gt;.authentication.&lt;region&gt;.hana.ondemand.com",
-  "xsappname": "fitgap-copilot!t12345"
-}</pre>
-            <p>
-              If the app runs on Cloud Foundry, the same two fields are also in
-              its bound environment, under <code>VCAP_SERVICES</code> →
-              <code>xsuaa</code> → <code>credentials</code>.
-            </p>
-
-            <h3>The scope in xs-security.json</h3>
-            <p>
-              The scope can live in the calling app's own
-              <code>xs-security.json</code>, so nobody has to create a separate
-              XSUAA instance just for the Copilot. Define the scope, and list it
-              under <code>authorities</code> so that the app's own
-              client-credentials tokens carry it:
-            </p>
-            <pre class="language-json">
-{
-  "xsappname": "fitgap-copilot",
-  "tenant-mode": "dedicated",
-  "scopes": [
-    {
-      "name": "$XSAPPNAME.fitgap.run",
-      "description": "Call the Fit-Gap Copilot agent"
-    }
-  ],
-  "authorities": ["$XSAPPNAME.fitgap.run"]
-}</pre>
-            <p>
-              Then update the XSUAA instance with the new file (for example
-              <code>cf update-service &lt;xsuaa-instance&gt; -c xs-security.json</code>).
-              Please check this syntax against the current SAP documentation
-              for your landscape before you rely on it.
-            </p>
-
-            <h3>How to reply</h3>
-            <p>Copy this, fill in the two values, and send it back:</p>
-            <pre>
-XSUAA url:  https://&lt;subdomain&gt;.authentication.&lt;region&gt;.hana.ondemand.com
-xsappname:  &lt;xsappname&gt;
-Scope fitgap.run added to xs-security.json and listed under authorities: yes / no</pre>
-            <div class="win">
-              <span class="label">What happens next</span>
-              <p>
-                With these two values, the Copilot's A2A endpoint switches on.
-                Your app can then get a token with its own client credentials
-                and call the agent described at
-                <a href="https://solvay-sparkai.ivolve.cloud/.well-known/agent-card.json">its Agent Card</a>.
+                Anyone who has it can call our agents as your app. Put it straight into the Destination, and keep it
+                out of email, chat, tickets and source code. We can't show it again, but we can issue a new one in a
+                minute, and the old one stops working at once; ask us if it leaks.
               </p>
             </div>
           </section>
 
-          <section class="phase" id="our-side">
-            <span class="phase-tag">For the Copilot team</span>
-            <h2>What we do with the values</h2>
+          <section class="phase" id="destination">
+            <span class="phase-tag">Step 2</span>
+            <h2>Create the Destination</h2>
             <div class="phase-meta">
-              <span class="chip">Who — <strong>whoever runs the Copilot server</strong></span>
+              <span class="chip">Who — <strong>the BTP subaccount owner or app developer</strong></span>
+            </div>
+            <p>In the BTP cockpit, go to <em>Connectivity → Destinations</em>, create one, and enter:</p>
+            <div class="tablewrap">
+              <table>
+                <thead><tr><th>Field</th><th>Value</th></tr></thead>
+                <tbody>
+                  <tr><td>Name</td><td><code>SPARK_AGENTS</code> (any name works)</td></tr>
+                  <tr><td>Type / Proxy Type</td><td><code>HTTP</code> / <code>Internet</code></td></tr>
+                  <tr><td>URL</td><td><code>https://solvay-sparkai.ivolve.cloud</code></td></tr>
+                  <tr><td>Authentication</td><td><code>OAuth2ClientCredentials</code></td></tr>
+                  <tr><td>Client ID</td><td>from us</td></tr>
+                  <tr><td>Client Secret</td><td>from us</td></tr>
+                  <tr><td>Token Service URL</td><td><code>https://solvay-sparkai.ivolve.cloud/a2a/token</code></td></tr>
+                </tbody>
+              </table>
             </div>
             <p>
-              The settings follow directly from the two values. They go in the
-              server's <code>.env</code>, with <code>&lt;url&gt;</code> and
-              <code>&lt;xsappname&gt;</code> replaced by the real values; the
-              placeholders themselves must not stay in the file.
+              Save it, and press <strong>Check Connection</strong>. A pass proves BTP can reach our server; the steps
+              are also on their own page, <a href="btp-destination-check.html">Check the connection to our agents</a>.
             </p>
-            <pre class="language-bash">
-A2A_ENABLED=1
-A2A_PUBLIC_URL=https://solvay-sparkai.ivolve.cloud
-A2A_SERVICE_ACCOUNT=a2a-service
-A2A_JWKS_URL=&lt;url&gt;/token_keys
-A2A_TOKEN_URL=&lt;url&gt;/oauth/token
-A2A_ISSUER=&lt;url&gt;/oauth/token
-A2A_AUDIENCE=&lt;xsappname&gt;
-A2A_REQUIRED_SCOPE=&lt;xsappname&gt;.fitgap.run</pre>
-            <p>Then restart the app so it reads them:</p>
-            <pre class="language-bash">
-docker compose up -d app</pre>
-
-            <h3>Confirm the issuer against one real token</h3>
-            <p>
-              <code>A2A_ISSUER=&lt;url&gt;/oauth/token</code> is the usual
-              value, but it's worth confirming once. Ask the app developer to
-              decode one token on their own machine and send back only three
-              fields from it: <code>iss</code>, <code>aud</code> and
-              <code>scope</code>. This prints them without sending the token
-              anywhere:
-            </p>
-            <pre class="language-bash">
-python3 -c 'import sys,json,base64; p=sys.argv[1].split(".")[1]; d=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print(json.dumps({k: d.get(k) for k in ("iss","aud","scope")}, indent=2))' "$TOKEN"</pre>
-            <p>
-              <code>iss</code> should equal <code>A2A_ISSUER</code>,
-              <code>aud</code> should contain <code>A2A_AUDIENCE</code>, and
-              <code>scope</code> should contain
-              <code>A2A_REQUIRED_SCOPE</code>. A mismatch in any of the three
-              means every call gets a 401.
-            </p>
+            <div class="why">
+              <span class="label">Why a Destination</span>
+              <p>
+                Your app asks the Destination service for a ready token and never holds the secret. When we renew the
+                secret, you change it in one place, and no code is redeployed.
+              </p>
+            </div>
             <div class="win">
               <span class="label">What you have now</span>
+              <p>A Destination that turns our key into a token on request.</p>
+            </div>
+          </section>
+
+          <section class="phase" id="call">
+            <span class="phase-tag">Step 3</span>
+            <h2>Make a call</h2>
+            <div class="phase-meta">
+              <span class="chip">Who — <strong>the app developer</strong></span>
+            </div>
+            <p>
+              The token request is standard OAuth 2.0 client credentials. If your app gets its token from the
+              Destination, it already does this; for a test from a laptop it looks like this:
+            </p>
+<pre class="language-bash">
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
+  https://solvay-sparkai.ivolve.cloud/a2a/token</pre>
+            <p>The answer:</p>
+<pre>
+{"access_token": "…", "token_type": "Bearer", "expires_in": 3600, "scope": "evidence fitgap"}</pre>
+            <p>
+              <code>scope</code> lists the agents the token may call. Send it as
+              <code>Authorization: Bearer &lt;token&gt;</code> with each A2A request, for example a question to the
+              Evidence Agent:
+            </p>
+<pre class="language-bash">
+curl -s -X POST https://solvay-sparkai.ivolve.cloud/a2a/evidence \
+  -H "Authorization: Bearer $TOKEN" -H "A2A-Version: 1.0" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{
+        "messageId":"m-1","role":"ROLE_USER",
+        "parts":[{"text":"Which tickets are linked to process 4.5.1.3?"}]}}}'</pre>
+            <p>
+              An investigation takes a minute or two, so a real client streams it with
+              <code>SendStreamingMessage</code>, or sends <code>"configuration": {"returnImmediately": true}</code> and
+              polls <code>GetTask</code>. The task ends <code>completed</code>, with the answer in the artifact
+              named <code>answer</code>. To test the key without starting anything, send
+              <code>"method":"ListTasks","params":{}</code> instead: HTTP 200 with an empty list means it works.
+            </p>
+            <div class="why">
+              <span class="label">Methods and versions</span>
               <p>
-                The Agent Card at
-                <code>https://solvay-sparkai.ivolve.cloud/.well-known/agent-card.json</code>
-                shows the real token URL and scope, and <code>/a2a</code>
-                accepts the calling app's tokens and refuses everything else.
+                Both endpoints speak A2A 1.0 (<code>SendMessage</code>, <code>SendStreamingMessage</code>,
+                <code>GetTask</code>, <code>CancelTask</code>, <code>SubscribeToTask</code>, <code>ListTasks</code>)
+                and accept the 0.3 names too (<code>message/send</code>, <code>message/stream</code>,
+                <code>tasks/get</code>, <code>tasks/cancel</code>). Your app sees only the tasks it started itself.
               </p>
+            </div>
+          </section>
+
+          <section class="phase" id="errors">
+            <span class="phase-tag">When it fails</span>
+            <h2>What the errors mean</h2>
+            <div class="tablewrap">
+              <table>
+                <thead><tr><th>Where</th><th>Answer</th><th>What to do</th></tr></thead>
+                <tbody>
+                  <tr><td>Token URL</td><td>401 <code>invalid_client</code></td>
+                    <td>The client ID or secret is wrong, or we switched the key off. Check them, then ask us.</td></tr>
+                  <tr><td>Token URL</td><td>400 <code>invalid_scope</code></td>
+                    <td>You asked for an agent your key may not call, or none of its agents is switched on. Ask us.</td></tr>
+                  <tr><td>Agent</td><td>401 … the token is not valid or has expired</td>
+                    <td>Get a new token. Tokens last an hour, and end early if we renew or switch off the key.</td></tr>
+                  <tr><td>Agent</td><td>401 … this token may not call the Evidence Agent</td>
+                    <td>Your key isn't allowed this agent. Ask us to add it.</td></tr>
+                  <tr><td>Agent</td><td>401 … the token's identity is not allowed to call this agent</td>
+                    <td>A problem on our side. Tell us the time of the call.</td></tr>
+                  <tr><td>Agent</td><td>429 with <code>Retry-After</code></td>
+                    <td>More than 120 requests a minute from your key. Wait the given seconds.</td></tr>
+                  <tr><td>Card or agent</td><td>404</td><td>That agent isn't switched on. Tell us.</td></tr>
+                </tbody>
+              </table>
             </div>
           </section>
 
@@ -2003,54 +1969,32 @@ python3 -c 'import sys,json,base64; p=sys.argv[1].split(".")[1]; d=json.loads(ba
             <span class="phase-tag">Questions</span>
             <h2>Questions you might have</h2>
             <div class="qa">
-              <p class="q">Does the Copilot run on BTP?</p>
-              <p>
-                No. It runs at <code>solvay-sparkai.ivolve.cloud</code>. BTP's
-                only part is issuing the pass; the Copilot checks it from the
-                outside, using XSUAA's public keys.
-              </p>
+              <p class="q">Do the agents run on BTP?</p>
+              <p>No. They run on our server at <code>solvay-sparkai.ivolve.cloud</code>, which also issues the
+                tokens. BTP only stores the key and fetches tokens for your app.</p>
             </div>
             <div class="qa">
-              <p class="q">Who can call the Copilot once this is set up?</p>
-              <p>
-                Only a caller whose token XSUAA signed, that names this
-                <code>xsappname</code>, and that carries the
-                <code>fitgap.run</code> scope. A token for another app, even
-                one with a scope of the same short name, is refused.
-              </p>
+              <p class="q">Can calls run as the signed-in person rather than as the app?</p>
+              <p>Not at the moment. Every call runs as one service account on our side, and each key's tasks are kept
+                apart from every other key's. Tell us if you need calls on a person's behalf.</p>
             </div>
             <div class="qa">
-              <p class="q">What if the calls should run as the signed-in person, not as the app?</p>
-              <p>
-                That works too, with a Destination using
-                <code>OAuth2UserTokenExchange</code>. We then also need, for
-                each person, their identity provider (the token's
-                <code>origin</code>, such as <code>sap.custom</code>) and their
-                user name, because the Copilot only accepts people it has been
-                told about by name.
-              </p>
+              <p class="q">How long does a token last?</p>
+              <p>An hour (<code>expires_in</code> says so). The Destination service fetches a new one when it runs
+                out.</p>
             </div>
             <div class="qa">
-              <p class="q">Can't we just share the client secret and be done with it?</p>
-              <p>
-                It would work, but it would mean a BTP secret stored on a
-                server outside BTP, where it could leak and never expire on its
-                own. Checking the signature needs only the public keys, so the
-                secret can stay where it is.
-              </p>
+              <p class="q">Are there limits?</p>
+              <p>Two runs in progress at once per agent, 120 requests a minute, and 50 MB of documents per message
+                to the Fit-Gap Copilot. Ask us if your use needs more.</p>
             </div>
           </section>
 
           <footer>
             <p>
-              <strong>Reusing this page:</strong> the full design, the settings
-              reference and the message format are in <code>docs/a2a.md</code>
-              in the solvay-spark-spine repository.
-            </p>
-            <p>
-              <strong>For a beginner's explanation:</strong> see
-              <a href="xsuaa-explained.html">XSUAA, xsappname and
-              xs-security.json, explained</a>.
+              <strong>For the Copilot team:</strong> keys are made under <em>Admin › Integrations › Our agents over
+              A2A › Connection keys</em>; the full setup is in <a href="a2a-setup-tutorial.html">Let another app call
+              our agents</a>, and the reference in <code>docs/a2a.md</code>.
             </p>
           </footer>
         </div>

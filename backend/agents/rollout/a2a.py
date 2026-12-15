@@ -29,7 +29,8 @@ gates, same history entry, same owner. What this module adds is translation:
        completed, rejected (the request itself was refused) or failed.
 
 Who is calling was settled before this code runs: the A2A path takes only a
-bearer token (backend/auth/bearer.py), which middleware.RequireUser turns into
+bearer token from POST /a2a/token (backend/auth/oauth.py), which
+backend/auth/bearer.py checks and middleware.RequireUser turns into
 one of this application's accounts. That account owns the upload session, the
 run and the A2A task, so one caller can neither read nor cancel another's.
 
@@ -66,7 +67,7 @@ from a2a.types import a2a_pb2 as pb
 from a2a.utils.errors import UnsupportedOperationError
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
-from backend.auth.middleware import A2A_PREFIX
+from backend.auth.middleware import A2A_PREFIX, FITGAP_CARD_PATH, FITGAP_PREFIX
 from backend.integrations import inbound
 
 log = logging.getLogger(__name__)
@@ -85,26 +86,29 @@ def _public_url() -> str:
 
 
 def problems() -> list[str]:
-    """What stops the endpoint from being mounted. Every setting the token
-    check needs, and a public URL a caller can actually reach: a card that
-    advertised localhost, or a scope no token can satisfy, would send callers
-    somewhere that cannot work."""
-    from backend.auth import bearer
+    """What stops the endpoint from being mounted: the settings every A2A
+    agent shares (backend/integrations/inbound.py)."""
+    return inbound.problems()
 
-    out = [f"{k} is not set" for k in bearer.missing_settings()]
-    url = _public_url()
-    if not url:
-        out.append("A2A_PUBLIC_URL is not set")
-    else:
-        parts = urlsplit(url)
-        local = parts.hostname in ("localhost", "127.0.0.1", "::1")
-        if parts.scheme != "https" and not (parts.scheme == "http" and local):
-            out.append("A2A_PUBLIC_URL must be https (plain http only for localhost)")
-        if parts.path:
-            # Callers look for the card at the root of the host; an app served
-            # under a path would need the proxy to serve /.well-known there too.
-            out.append("A2A_PUBLIC_URL must be the bare origin, without a path")
-    return out
+
+def _public_url() -> str:
+    return inbound.get("public_url").rstrip("/")
+
+
+def security(base: str, agent: str, what: str) -> tuple[dict, list]:
+    """The card's security scheme for one agent: OAuth 2.0 client
+    credentials at this application's own token endpoint
+    (backend/auth/oauth.py), with the agent's name as the scope."""
+    from backend.auth.middleware import A2A_TOKEN_PATH
+
+    scheme = pb.SecurityScheme(oauth2_security_scheme=pb.OAuth2SecurityScheme(
+        description=("A token from the token URL, for a connection key made on the "
+                     "application's Admin page. A BTP Destination gets one with "
+                     "OAuth2ClientCredentials."),
+        flows=pb.OAuthFlows(client_credentials=pb.ClientCredentialsOAuthFlow(
+            token_url=f"{base}{A2A_TOKEN_PATH}", scopes={agent: what}))))
+    return ({"oauth2": scheme},
+            [pb.SecurityRequirement(schemes={"oauth2": pb.StringList(list=[agent])})])
 
 
 def _max_upload_bytes() -> int:
@@ -117,25 +121,15 @@ def _max_runs_per_caller() -> int:
 
 # --- the card -------------------------------------------------------------------
 
-def build_card() -> pb.AgentCard:
+def build_card(endpoint_path: str = FITGAP_PREFIX) -> pb.AgentCard:
     """What a caller reads before it sends anything. Built from the
-    environment, so the same image serves the right URL wherever it runs."""
-    from backend.auth import bearer
+    environment, so the same image serves the right URL wherever it runs.
+    `endpoint_path` is the endpoint the card points at: /a2a/fitgap, or /a2a
+    for the card at the first address (LEGACY_CARD_PATH)."""
 
     base = _public_url()
-    scope = bearer.required_scope()
-    token_url = inbound.get("token_url")
-    if token_url:
-        scheme = pb.SecurityScheme(oauth2_security_scheme=pb.OAuth2SecurityScheme(
-            description="An XSUAA token, e.g. from a BTP Destination with OAuth2ClientCredentials "
-                        "or OAuth2UserTokenExchange.",
-            flows=pb.OAuthFlows(client_credentials=pb.ClientCredentialsOAuthFlow(
-                token_url=token_url,
-                scopes={scope: "Start and follow Fit-Gap Copilot analyses"}))))
-    else:
-        scheme = pb.SecurityScheme(http_auth_security_scheme=pb.HTTPAuthSecurityScheme(
-            description=f"A JWT carrying the scope {scope}.",
-            scheme="Bearer", bearer_format="JWT"))
+    endpoint = f"{base}{endpoint_path}"
+    schemes, required = security(base, "fitgap", "Start and follow Fit-Gap Copilot analyses")
     documents = ["application/pdf",
                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -152,10 +146,8 @@ def build_card() -> pb.AgentCard:
         # that the card carries the top-level url/preferredTransport/
         # protocolVersion fields older clients look for.
         supported_interfaces=[
-            pb.AgentInterface(url=f"{base}{A2A_PREFIX}", protocol_binding="JSONRPC",
-                              protocol_version="1.0"),
-            pb.AgentInterface(url=f"{base}{A2A_PREFIX}", protocol_binding="JSONRPC",
-                              protocol_version="0.3"),
+            pb.AgentInterface(url=endpoint, protocol_binding="JSONRPC", protocol_version="1.0"),
+            pb.AgentInterface(url=endpoint, protocol_binding="JSONRPC", protocol_version="0.3"),
         ],
         provider=pb.AgentProvider(
             organization=os.environ.get("A2A_PROVIDER", "Solvay Spark Spine"), url=base),
@@ -178,9 +170,8 @@ def build_card() -> pb.AgentCard:
             input_modes=["application/json", "text/plain", *documents],
             output_modes=["application/json", "text/plain"],
         )],
-        security_schemes={"bearer": scheme},
-        security_requirements=[pb.SecurityRequirement(
-            schemes={"bearer": pb.StringList(list=[scope] if token_url else [])})],
+        security_schemes=schemes,
+        security_requirements=required,
     )
 
 
@@ -188,10 +179,10 @@ def build_card() -> pb.AgentCard:
 
 class AccountUser(User):
     """The account the middleware resolved from the bearer token, as the SDK
-    sees it. `user_name` is what the task store files tasks under, so it is
-    the account id -- stable, and not something a caller can choose.
-    `caller` is the OAuth client the token was issued to, which is what the
-    run limit counts: every client-credentials caller shares one account."""
+    sees it. `user_name` is what the task store files tasks under: the
+    account and the connection key, neither of which a caller can choose.
+    `caller` is the key the token was issued to, which is also what the run
+    limit counts: every key shares the one service account."""
 
     def __init__(self, account: dict | None, caller: str = ""):
         self.account = account
@@ -203,7 +194,12 @@ class AccountUser(User):
 
     @property
     def user_name(self) -> str:
-        return f"account:{self.account['id']}" if self.account else ""
+        # The task store files tasks under this, so it names the key as well
+        # as the account: every key runs as the one service account, and one
+        # calling app must not read or cancel another's tasks.
+        if not self.account:
+            return ""
+        return f"account:{self.account['id']}|{self.caller}"
 
 
 class AccountContextBuilder(DefaultServerCallContextBuilder):
@@ -591,22 +587,25 @@ class CopilotExecutor(AgentExecutor):
 class CopilotRequestHandler(DefaultRequestHandler):
     """The SDK's handler, refusing a message that names an existing task.
 
-    The Copilot has no input-required step for a follow-up to answer, and the
-    SDK would otherwise queue the follow-up behind the task's run -- holding
-    the caller's request open for minutes -- before the executor could say no.
-    Refused here, the caller hears at once. The lookup is the owner's own, so
-    another caller's task id is still "not found"."""
+    Neither agent has an input-required step for a follow-up to answer, and
+    the SDK would otherwise queue the follow-up behind the task's run --
+    holding the caller's request open for minutes -- before the executor
+    could say no. Refused here, the caller hears at once. The lookup is the
+    owner's own, so another caller's task id is still "not found".
+    The Evidence Agent's endpoint uses it too, with its own wording."""
 
-    def __init__(self, *, task_store: InMemoryTaskStore, **kwargs) -> None:
+    FOLLOW_UP = ("This task already has its run. Send a new message without a "
+                 "taskId to start another analysis.")
+
+    def __init__(self, *, task_store: InMemoryTaskStore, follow_up: str = "", **kwargs) -> None:
         super().__init__(task_store=task_store, **kwargs)
         self._tasks = task_store
+        self._follow_up = follow_up or self.FOLLOW_UP
 
     async def _refuse_follow_up(self, params, context) -> None:
         task_id = params.message.task_id
         if task_id and await self._tasks.get(task_id, context) is not None:
-            raise UnsupportedOperationError(
-                message="This task already has its run. Send a new message without a "
-                        "taskId to start another analysis.")
+            raise UnsupportedOperationError(message=self._follow_up)
 
     async def on_message_send(self, params, context):
         await self._refuse_follow_up(params, context)
@@ -620,10 +619,19 @@ class CopilotRequestHandler(DefaultRequestHandler):
 
 # Whether mount() put the routes on the app in this process. The settings
 # can change while the app runs (Admin › Integrations), so the routes are
-# added the first time they are needed and Gate answers 404 for them while
-# the endpoint is switched off or incomplete.
+# added the first time they are needed (backend/agents/a2a_server.py), and
+# its Gate answers 404 for them while the endpoint is switched off or
+# incomplete.
 MOUNTED = False
-_mount_lock = threading.Lock()
+# The Copilot's address, alongside the Evidence Agent's at /a2a/evidence.
+CARD_PATH = FITGAP_CARD_PATH
+ENDPOINT_PATH = FITGAP_PREFIX
+# Its first address, from when it was the only agent: the server's root card
+# and /a2a. Both stay, so a caller set up against them keeps working; the
+# root card still points at /a2a. Both endpoints share one task store, so a
+# task started at one can be read at the other.
+LEGACY_CARD_PATH = AGENT_CARD_WELL_KNOWN_PATH
+LEGACY_ENDPOINT_PATH = A2A_PREFIX
 
 
 def live() -> bool:
@@ -631,60 +639,23 @@ def live() -> bool:
     return enabled() and not problems()
 
 
-def ensure(app) -> bool:
-    """Mount the routes if the endpoint is live and they are not there yet."""
-    if MOUNTED or not live():
-        return MOUNTED and live()
-    with _mount_lock:
-        return MOUNTED or mount(app)
-
-
-class Gate:
-    """ASGI middleware in front of the card and the endpoint: 404 while the
-    endpoint is off or incomplete, and the routes mounted on the first request
-    after an Admin completes the settings -- in every worker process, since
-    each one reads the same saved settings."""
-
-    def __init__(self, inner, fastapi_app):
-        self.inner = inner
-        self.fastapi_app = fastapi_app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            path = scope.get("path", "")
-            if path == AGENT_CARD_WELL_KNOWN_PATH or path == A2A_PREFIX or path.startswith(A2A_PREFIX + "/"):
-                if not await asyncio.to_thread(ensure, self.fastapi_app):
-                    await send({"type": "http.response.start", "status": 404,
-                                "headers": [(b"content-type", b"application/json")]})
-                    await send({"type": "http.response.body", "body": b'{"detail":"Not Found"}'})
-                    return
-        await self.inner(scope, receive, send)
-
-
-def install(app) -> None:
-    """Called once by app.py: the gate, and the routes if already live."""
-    app.add_middleware(Gate, fastapi_app=app)
-    if enabled():
-        ensure(app)
-        if not MOUNTED:
-            log.error("A2A is switched on but the A2A endpoint is NOT mounted: %s. "
-                      "See docs/a2a.md or Admin › Integrations.", "; ".join(problems()))
-
-
 async def _fresh_card(_copy: pb.AgentCard) -> pb.AgentCard:
     return build_card()
 
 
+async def _fresh_legacy_card(_copy: pb.AgentCard) -> pb.AgentCard:
+    return build_card(LEGACY_ENDPOINT_PATH)
+
+
 def mount(app) -> bool:
-    """Add the card and the JSON-RPC endpoint to the FastAPI app. Called by
-    app.py when A2A_ENABLED is set; otherwise neither route exists.
+    """Add the card and the JSON-RPC endpoint to the FastAPI app.
 
     Refuses -- logs why and mounts nothing -- when a setting the endpoint
     needs is missing: the rest of the application keeps running, and no card
     goes out pointing callers at an endpoint that cannot accept them."""
     wrong = problems()
     if wrong:
-        log.error("A2A_ENABLED is set but the A2A endpoint is NOT mounted: %s. "
+        log.error("The Fit-Gap Copilot's A2A endpoint is NOT mounted: %s. "
                   "See docs/a2a.md.", "; ".join(wrong))
         return False
     card = build_card()
@@ -695,22 +666,33 @@ def mount(app) -> bool:
         task_store=InMemoryTaskStore(),
         agent_card=card,
     )
-    add_a2a_routes_to_fastapi(
-        app,
+    cards, rpc = [], []
+    for card_path, endpoint_path, fresh in ((CARD_PATH, ENDPOINT_PATH, _fresh_card),
+                                            (LEGACY_CARD_PATH, LEGACY_ENDPOINT_PATH,
+                                             _fresh_legacy_card)):
         # Built again on every request, so a URL changed on the Admin page is
         # what callers read next; a short max-age for the same reason.
-        agent_card_routes=create_agent_card_routes(card, card_modifier=_fresh_card,
-                                                   cache_control="public, max-age=60"),
-        jsonrpc_routes=create_jsonrpc_routes(
-            handler, rpc_url=A2A_PREFIX, context_builder=AccountContextBuilder(),
+        cards += create_agent_card_routes(build_card(endpoint_path), card_modifier=fresh,
+                                          card_url=card_path, cache_control="public, max-age=60")
+        rpc += create_jsonrpc_routes(
+            handler, rpc_url=endpoint_path, context_builder=AccountContextBuilder(),
             # Clients built on the 0.3 SDKs (message/send, message/stream)
             # still work; BTP and Copilot Studio samples are mostly 0.3.
-            enable_v0_3_compat=True),
-    )
+            enable_v0_3_compat=True)
+    add_a2a_routes_to_fastapi(app, agent_card_routes=cards, jsonrpc_routes=rpc)
     global MOUNTED
     MOUNTED = True
     return True
 
 
-__all__ = ["build_card", "mount", "install", "ensure", "live", "Gate", "enabled", "problems", "CopilotExecutor",
-           "CopilotRequestHandler", "Ask", "SKILL_ID"]
+def install(app) -> None:
+    """Kept for callers of the old name: backend/agents/a2a_server.py now
+    installs every agent's endpoint and the token endpoint."""
+    from backend.agents import a2a_server
+
+    a2a_server.install(app)
+
+
+__all__ = ["build_card", "mount", "install", "live", "enabled", "problems", "security",
+           "CopilotExecutor", "CopilotRequestHandler", "AccountContextBuilder", "Ask", "SKILL_ID",
+           "CARD_PATH", "ENDPOINT_PATH", "LEGACY_CARD_PATH", "LEGACY_ENDPOINT_PATH"]

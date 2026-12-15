@@ -212,14 +212,15 @@ from backend.api import admin as admin_api  # noqa: E402
 
 app.include_router(admin_api.router)
 
-# The Fit-Gap Copilot for other agents, over A2A: its Agent Card and its
-# JSON-RPC endpoint (backend/agents/rollout/a2a.py), reachable only with a
-# bearer token (backend/auth/bearer.py). Off until switched on in .env
-# (A2A_ENABLED) or on Admin › Integrations; a Gate answers 404 until then, and
-# the routes appear without a restart once the settings are complete.
-from backend.agents.rollout import a2a as rollout_a2a  # noqa: E402
+# The Fit-Gap Copilot and the Evidence Agent for other agents, over A2A: their
+# Agent Cards, their JSON-RPC endpoints and the token endpoint
+# (backend/agents/a2a_server.py), reachable only with a token from
+# POST /a2a/token (backend/auth/oauth.py). Each is off until switched on in
+# .env or on Admin › Integrations; a Gate answers 404 until then, and the
+# routes appear without a restart once the settings are complete.
+from backend.agents import a2a_server  # noqa: E402
 
-rollout_a2a.install(app)
+a2a_server.install(app)
 
 
 def _ensure_run_tables() -> None:
@@ -3047,15 +3048,26 @@ def evidence_ask(body: EvidenceQuestion, user: dict = Depends(current_user)) -> 
     investigation, and /api/evidence/runs/{id}/stream reopens it."""
     import uuid
 
-    from backend.agents.evidence import agent as ev_agent, store as ev_store
-
     try:
         categories = [rag.check_category(c) for c in body.categories]
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
-    question = body.question.strip()
     run_id = f"ev_{uuid.uuid4().hex[:10]}"
+    stop = threading.Event()
+    events = evidence_events(body.question.strip(), body.holdout, categories, body.memory,
+                             user, run_id, stop)
+    return _live_stream(live_runs.start("evidence", events, user["id"], stop, run_id=run_id))
+
+
+def evidence_events(question: str, holdout: bool, categories: list[str], memory: bool,
+                    user: dict, run_id: str, stop: threading.Event):
+    """One investigation's events, recorded in evidence_runs as they happen.
+    The page (evidence_ask) and the Evidence Agent's A2A endpoint
+    (backend/agents/evidence/a2a.py) both drive it through core/live.py, so
+    an investigation started either way is the same: same history, same log,
+    same owner. `categories` must already be checked."""
+    from backend.agents.evidence import agent as ev_agent, store as ev_store
 
     def events():
         conn = None
@@ -3105,7 +3117,7 @@ def evidence_ask(body: EvidenceQuestion, user: dict = Depends(current_user)) -> 
             conn = ev_store.connect()
             ev_store.create_schema(conn)
             ev_store.start_run(conn, {
-                "id": run_id, "question": question, "holdout": body.holdout,
+                "id": run_id, "question": question, "holdout": holdout,
                 "categories": categories, "model": ev_agent.MODEL,
                 "prompt_hash": ev_agent.prompt_hash(),
                 "corpus_fingerprint": _corpus_fingerprint(categories),
@@ -3120,14 +3132,14 @@ def evidence_ask(body: EvidenceQuestion, user: dict = Depends(current_user)) -> 
 
         try:
             asked = record("question", {})
-            asked.update({"text": question, "holdout": body.holdout,
+            asked.update({"text": question, "holdout": holdout,
                           "scope": categories or ["all categories"],
-                          "memory": body.memory})
+                          "memory": memory})
             yield "log", asked
 
             for event, data in ev_agent.run(
-                question, holdout=body.holdout, categories=categories,
-                memory=body.memory, stop=stop,
+                question, holdout=holdout, categories=categories,
+                memory=memory, stop=stop,
             ):
                 if event == "tool_call":
                     calls.append(data)
@@ -3168,8 +3180,7 @@ def evidence_ask(body: EvidenceQuestion, user: dict = Depends(current_user)) -> 
                 _try(ev_store.fail_run, conn, run_id, f"{type(exc).__name__}: {exc}", calls)
             yield "error", {"message": f"{type(exc).__name__}: {exc}"}
 
-    stop = threading.Event()
-    return _live_stream(live_runs.start("evidence", events(), user["id"], stop, run_id=run_id))
+    return events()
 
 
 @app.get("/api/evidence/runs/{run_id}/stream")

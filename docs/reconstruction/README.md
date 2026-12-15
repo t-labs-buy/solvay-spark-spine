@@ -7,7 +7,7 @@
 | § | File | Covers |
 |---|---|---|
 | 01 | [01-infrastructure-build-deploy.md](01-infrastructure-build-deploy.md) | Stack and pinned versions, Dockerfiles, compose, `run.sh`, every env var (accounts and load-test variables included), filesystem state, registry/deploy, operating the deployed server (accounts, model switch, Admin cost table), Locust load tests |
-| 02 | [02-http-api-and-core.md](02-http-api-and-core.md) | FastAPI app, all 132 routes, live agent runs (`core/live.py`), accounts and roles (first-sign-in password change), the `spark_session` cookie, the `RequireUser` gate, run ownership, the Admin API and cost estimate, Demo Mode, session attachments, Langfuse tracing |
+| 02 | [02-http-api-and-core.md](02-http-api-and-core.md) | FastAPI app, all 132 routes, live agent runs (`core/live.py`), accounts and roles (first-sign-in password change), the `fitgap_session` cookie, the `RequireUser` gate, run ownership, the Admin API and cost estimate, Demo Mode, session attachments, Langfuse tracing |
 | 03 | [03-ingestion.md](03-ingestion.md) | Document → Markdown: Docling, Tesseract, OpenCV table/flow detection, vision models (verbatim prompts), chunker |
 | 04 | [04-rag-database-evaluation.md](04-rag-database-evaluation.md) | **Complete Postgres DDL** (accounts, activity log and run-owner columns included), embeddings, BM25 + vector + RRF retrieval, answer prompt, Ragas judging, quality analytics |
 | 05 | [05-agents-and-knowledge-graph.md](05-agents-and-knowledge-graph.md) | Evidence Agent, InsightLens, Fit-Gap Copilot (all scoring formulas and quality gates; cut-off refusal and `amend_analysis`), run ownership, guardrails, knowledge-graph extraction, Neo4j, NL→Cypher |
@@ -42,7 +42,7 @@
                                      │  HTTP + SSE (text/event-stream over POST)
                                      ▼
 ┌───────────────────── FastAPI app  (one uvicorn process, :8000) ─────────────────────┐
-│ RequireUser gate (cookie spark_session; accounts in Postgres) · /login · /demo       │
+│ RequireUser gate (cookie fitgap_session; accounts in Postgres) · /login · /demo       │
 │ ContactRedaction ASGI middleware on /api/{evidence,fitgap,rollout,ask,quality}       │
 │                                                                                      │
 │  ingestion/        rag/                  agents/                     graph/          │
@@ -66,7 +66,7 @@
 | Component | Responsibility | Detail |
 |---|---|---|
 | `backend/api/app.py` | 106 of the HTTP routes, the SPA shell, lifespan (start tracing; bootstrap the accounts and the first Admin; bring the run tables' owner columns up to date; sync the graph to Neo4j in the background) | §02 |
-| `backend/auth/` | Accounts (`users`, `activity_events`), scrypt passwords, the HMAC-signed `spark_session` cookie, the `RequireUser` gate, ownership helpers (`list_owner`/`read_owner`/`write_owner`), sign-in routes, account CLI | §02 §3 |
+| `backend/auth/` | Accounts (`users`, `activity_events`), scrypt passwords, the HMAC-signed `fitgap_session` cookie, the `RequireUser` gate, ownership helpers (`list_owner`/`read_owner`/`write_owner`), sign-in routes, account CLI | §02 §3 |
 | `backend/api/app_login.py`, `demo_mode.py` | `/login` page and the `RequireUser` install; Demo Mode pages on the same accounts and cookie | §02 §3e |
 | `backend/api/admin.py` | Admin API `/api/admin/*`: accounts, usage with estimated cost, activity log, everyone's runs | §02 §4m |
 | `backend/core/` | `paths` (ROOT, DATA), `uploads` (per-session attachment stores, each owned by one account), `tracing` (Langfuse, no-op without keys; traces tagged with the username), `pricing` (hard-coded list prices for the Admin cost estimate) | §02 §4m, §5–6 |
@@ -256,7 +256,7 @@ On startup the app, in order (`backend/api/app.py:74-97`):
    `python -m backend.ingestion.folder_to_md solvay-spark/<cat> [-r]`
    The converted files go to `solvay-spark/<cat>/markdown/`.
 2. Index it with `python -m backend.rag.rag …` (see §04 §8.1 for the CLI subcommands), or use the UI's Batch Convert → embed, or Add to knowledge base.
-3. Build the graph with `POST /api/graph/rebuild` (or the Spine → Rebuild button). This writes `data/knowledge_graph.json` and resyncs Neo4j. The API needs a session: sign in with `POST /api/auth/login` and send the `spark_session` cookie.
+3. Build the graph with `POST /api/graph/rebuild` (or the Spine → Rebuild button). This writes `data/knowledge_graph.json` and resyncs Neo4j. The API needs a session: sign in with `POST /api/auth/login` and send the `fitgap_session` cookie.
 
 **Alternative:** `pg_restore` a dump made by `scripts/db-export.sh`.
 
@@ -292,7 +292,7 @@ On startup the app, in order (`backend/api/app.py:74-97`):
 6. Check `curl localhost:8000/api/health`.
 7. Sign in as `ADMIN_USERNAME` and create everyone else's account from the **Admin** tab.
 
-**Security posture** [F]: accounts guard the pages and the API; a signed-out `/api/*` call gets 401 and only `/api/health` and the login/logout/session routes are exempt. Runs, upload sessions and conversions (single and batch) are owned, but workshop decisions, the corpus, knowledge base, graph (rebuild, Neo4j sync) and Cypher tools are shared by design, as the programme's common knowledge: any signed-in User can use them, including deleting knowledge-base files. The `spark_session` cookie is `HttpOnly`, `SameSite=Lax`, and **not** `Secure`, so the cookie and passwords travel in clear over plain HTTP. There is no CSRF token, no rate limiting (on sign-in either) and no upload size cap. [I] FastAPI's `/docs`, `/redoc` and `/openapi.json` are left on and, not being under `/api/`, are not gated. Production relies on a TLS reverse proxy, VPN or allowlist, which lives outside this repository.
+**Security posture** [F]: accounts guard the pages and the API; a signed-out `/api/*` call gets 401 and only `/api/health` and the login/logout/session routes are exempt. Runs, upload sessions and conversions (single and batch) are owned, but workshop decisions, the corpus, knowledge base, graph (rebuild, Neo4j sync) and Cypher tools are shared by design, as the programme's common knowledge: any signed-in User can use them, including deleting knowledge-base files. The `fitgap_session` cookie is `HttpOnly`, `SameSite=Lax`, and **not** `Secure`, so the cookie and passwords travel in clear over plain HTTP. There is no CSRF token, no rate limiting (on sign-in either) and no upload size cap. [I] FastAPI's `/docs`, `/redoc` and `/openapi.json` are left on and, not being under `/api/`, are not gated. Production relies on a TLS reverse proxy, VPN or allowlist, which lives outside this repository.
 
 ---
 
@@ -300,7 +300,7 @@ On startup the app, in order (`backend/api/app.py:74-97`):
 
 ### 9.1 Key workflows
 0. **Sign in and accounts** (§02 §3, §06 §2.1, §3.15):
-   - `/login` (or `/demo/login`) posts to `/api/auth/login`; scrypt-checked against `users`; success sets the `spark_session` cookie, a signed token `uid|session_version|expires|HMAC-SHA256`. A new password or deactivation bumps `session_version`, which signs that account out everywhere; the gate caches account lookups for 30 s per process.
+   - `/login` (or `/demo/login`) posts to `/api/auth/login`; scrypt-checked against `users`; success sets the `fitgap_session` cookie, a signed token `uid|session_version|expires|HMAC-SHA256`. A new password or deactivation bumps `session_version`, which signs that account out everywhere; the gate caches account lookups for 30 s per process.
    - An account an Admin creates or resets carries `must_change_password`: right after signing in with the temporary password the sign-in page asks for a new one (which must differ), and until then the server answers every other `/api/*` call with 403 `password_change_required` and sends pages back to `/login`. Existing accounts, the start-up Admin and the load-test seeder's `loadtest-*` accounts are not flagged.
    - Two roles, `admin` and `user`. The first Admin comes from `ADMIN_USERNAME`/`ADMIN_PASSWORD` at start-up or from the CLI; every other account is created by an Admin (always as `user`, then promoted if wanted). The last active Admin cannot be demoted or deactivated, and nobody can demote or deactivate themselves.
    - Every run is owned. Reviewer, facilitator and decision-maker names come from the account; typed names in the request are ignored. A User sees only their own runs and upload sessions; another's is 404. An Admin's history lists take `scope=mine|all` (a switch in the account menu); with `all` they show every owner, but an Admin writes (delete, review, decide, re-score) only their own runs. Runs from before accounts belong to the inactive `legacy` account until handed over with `reassign-legacy`. `/api/rollout/decisions` lists every account's decisions to every signed-in user: they are organisational memory, and each row records who decided it.

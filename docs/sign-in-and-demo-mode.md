@@ -12,7 +12,7 @@ signed-in account. A page opened while signed out goes to `/login` and returns
 to that page afterwards. An API call made while signed out gets `401`. Demo
 Mode has its own sign-in page at `/demo/login` that uses the same accounts.
 
-The session is an HMAC-signed, HttpOnly cookie (`spark_session`). Passwords
+The session is an HMAC-signed, HttpOnly cookie (`fitgap_session`). Passwords
 are stored as scrypt hashes. On every request the server checks the account
 behind the cookie, so the following take effect on that account's next
 request, wherever it is signed in:

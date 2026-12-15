@@ -130,14 +130,14 @@ INSERT INTO users (username, password_hash, role, active)
 
 ### 3b. Session cookie (`backend/auth/sessions.py`) — FACT throughout
 - Env: `AUTH_SECRET` (falls back to `APP_SECRET`, then `secrets.token_hex(32)` per process → restart signs everyone out); `AUTH_SESSION_HOURS` (falls back to `APP_SESSION_HOURS`, default 12; `int(float(h)*3600)` seconds) (sessions.py:22-25).
-- Cookie `spark_session`, shared by the application and Demo Mode (sessions.py:9, 26). `LOGIN_PATH = "/login"` (27).
+- Cookie `fitgap_session`, shared by the application and Demo Mode (sessions.py:9, 26). `LOGIN_PATH = "/login"` (27).
 - Token `"{uid}|{session_version}|{expires_epoch_int}|{hexsig}"`, `sig = HMAC-SHA256(SECRET, f"spark|{uid}|{version}|{expires}")` (sessions.py:30-39). `read_token`: exactly 4 `|`-parts, ints, `hmac.compare_digest`, reject if `expires < now`; returns `(uid, version)` (42-56). No server-side session table: revocation works by comparing `version` with `users.session_version` on each request (§3c).
 - Cookie set on login and password change: `max_age=SESSION_SECONDS, httponly=True, samesite="lax", path="/"`; no `secure` flag (auth/routes.py:45-46, 83-84).
 - `safe_next(target, default="/")`: only paths starting `/`, not `//`, no `\`, not starting with `/login` or `/demo/login`; else default (sessions.py:59-67).
 
 ### 3c. Request gate (`backend/auth/middleware.py`) — FACT throughout
 For every HTTP request `RequireUser` (middleware.py:95-129):
-1. Reads `spark_session` from the raw `cookie` header (quotes stripped) (85-92).
+1. Reads `fitgap_session` from the raw `cookie` header (quotes stripped) (85-92).
 2. `resolve(token)` on a worker thread (`anyio.to_thread.run_sync`): `read_token`, then `_load(uid)` → `store.get_user`, cached per uid for `CACHE_SECONDS = 30` (43, 57-69); an active user also gets `touch_seen`. Returns None unless the user exists, is `active`, and `session_version` matches the token (72-82).
 3. Stores the user dict (or None) in `scope["state"]["user"]` (read as `request.state.user`), and sets `tracing.USER` to the username (106-108).
 4. Signed out + path starts `/api/` + path not in `EXEMPT` → **401** JSON `{"detail":"Sign in first."}` (111-117). `EXEMPT` = `/api/health`, and login/logout/session under `/api/auth`, `/api/app`, `/api/demo` (35-41).
@@ -184,7 +184,7 @@ Auth column: **Open** = in the middleware's `EXEMPT` set or not under `/api/`; *
 | Method | Path | Auth | Request | Response | Calls / side effects | Src |
 |---|---|---|---|---|---|---|
 | GET | `/login` | Open | query `next="/"` | signed-in and not held → 303 safe_next(next); else login.html (503 if unbuilt) | — | app_login.py:47 |
-| POST | `/api/auth/login` (+ aliases `/api/app/login`, `/api/demo/login`) | Open | JSON `Login{username:str,password:str}` | 200 `{id,user,username,role,must_change_password}` + Set-Cookie `spark_session`; 401 `{"detail":"Incorrect username or password."}` | `authenticate`; activity `login` / `login_failed` | auth/routes.py:35, 66-69 |
+| POST | `/api/auth/login` (+ aliases `/api/app/login`, `/api/demo/login`) | Open | JSON `Login{username:str,password:str}` | 200 `{id,user,username,role,must_change_password}` + Set-Cookie `fitgap_session`; 401 `{"detail":"Incorrect username or password."}` | `authenticate`; activity `login` / `login_failed` | auth/routes.py:35, 66-69 |
 | POST | `/api/auth/logout` (+ `/api/app/logout`, `/api/demo/logout`) | Open | cookie | `{ok:true}`, delete cookie | activity `logout` if signed in | :50 |
 | GET | `/api/auth/session` (+ `/api/app/session`, `/api/demo/session`) | Open | cookie | `{id,user,username,role,must_change_password,enabled:true}` or 401 `{user:null, enabled:true}` | — | :59 |
 | POST | `/api/auth/password` | User | JSON `PasswordChange{current:str,new:str}` | `{ok:true, …public(user)}` (so `must_change_password:false`) + fresh Set-Cookie (new session_version); 400 `AccountError` text (wrong current password, too short, same as current) | `change_own_password` (clears `must_change_password`, bumps version → other sessions signed out), `forget`, activity `password_changed`. Reachable while held | :72 |

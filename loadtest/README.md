@@ -1,6 +1,6 @@
 # Load testing with Locust
 
-[Locust](https://locust.io) drives the app over HTTP with simulated users written in Python. Nothing in the app changes for it: it signs in like the browser does and keeps the `spark_session` cookie.
+[Locust](https://locust.io) drives the app over HTTP with simulated users written in Python. Nothing in the app changes for it: it signs in like the browser does and keeps the `fitgap_session` cookie.
 
 | File | What it is |
 |---|---|

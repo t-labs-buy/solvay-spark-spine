@@ -1732,7 +1732,7 @@ table definitions, prompts, thresholds and endpoint tables a rebuild needs.</p>
 <div class="tablewrap"><table>
 <thead><tr><th>Detail</th><th>Covers</th></tr></thead><tbody>
 <tr><td><a href="#d01">§01 Infrastructure</a></td><td>Stack and pinned versions, Dockerfiles, compose, <code>run.sh</code>, every environment variable (accounts and load tests included), filesystem state, registry and deployment, operating the deployed server, Locust load tests</td></tr>
-<tr><td><a href="#d02">§02 HTTP API</a></td><td>FastAPI app, all 132 routes, live agent runs, accounts and roles (first-sign-in password change), the <code>spark_session</code> cookie, run ownership, the Admin API and cost estimate, Demo Mode, session attachments, Langfuse tracing</td></tr>
+<tr><td><a href="#d02">§02 HTTP API</a></td><td>FastAPI app, all 132 routes, live agent runs, accounts and roles (first-sign-in password change), the <code>fitgap_session</code> cookie, run ownership, the Admin API and cost estimate, Demo Mode, session attachments, Langfuse tracing</td></tr>
 <tr><td><a href="#d03">§03 Ingestion</a></td><td>Document to Markdown: Docling, Tesseract, OpenCV table and flow detection, vision-model prompts, chunker</td></tr>
 <tr><td><a href="#d04">§04 RAG and database</a></td><td>Complete Postgres table definitions (accounts, activity log and run owners included), embeddings, BM25 + vector + RRF retrieval, answer prompt, Ragas judging, quality analytics</td></tr>
 <tr><td><a href="#d05">§05 Agents and graph</a></td><td>Evidence Agent, InsightLens, Fit-Gap Copilot (scoring formulas, quality gates, cut-off refusal, <code>amend_analysis</code>), run ownership, guardrails, knowledge-graph extraction, Neo4j, NL→Cypher</td></tr>
@@ -1772,7 +1772,7 @@ those files directly.</p></div>
                                      │  HTTP + SSE (text/event-stream over POST)
                                      ▼
 ┌───────────────────── FastAPI app  (one uvicorn process, :8000) ─────────────────────┐
-│ RequireUser gate (cookie spark_session; accounts in Postgres) · /login · /demo       │
+│ RequireUser gate (cookie fitgap_session; accounts in Postgres) · /login · /demo       │
 │ ContactRedaction ASGI middleware on /api/{evidence,fitgap,rollout,ask,quality}       │
 │                                                                                      │
 │  ingestion/        rag/                  agents/                     graph/          │
@@ -1808,7 +1808,7 @@ those files directly.</p></div>
 </tr>
 <tr>
 <td><code>backend/auth/</code></td>
-<td>Accounts (<code>users</code>, <code>activity_events</code>), scrypt passwords, the HMAC-signed <code>spark_session</code> cookie, the <code>RequireUser</code> gate, ownership helpers (<code>list_owner</code>/<code>read_owner</code>/<code>write_owner</code>), sign-in routes, account CLI</td>
+<td>Accounts (<code>users</code>, <code>activity_events</code>), scrypt passwords, the HMAC-signed <code>fitgap_session</code> cookie, the <code>RequireUser</code> gate, ownership helpers (<code>list_owner</code>/<code>read_owner</code>/<code>write_owner</code>), sign-in routes, account CLI</td>
 <td>§02 §3</td>
 </tr>
 <tr>
@@ -2245,7 +2245,7 @@ ollama serve &amp;
 <code>python -m backend.ingestion.folder_to_md solvay-spark/&lt;cat&gt; [-r]</code>
 The converted files go to <code>solvay-spark/&lt;cat&gt;/markdown/</code>.</li>
 <li>Index it with <code>python -m backend.rag.rag …</code> (see §04 §8.1 for the CLI subcommands), or use the UI's Batch Convert → embed, or Add to knowledge base.</li>
-<li>Build the graph with <code>POST /api/graph/rebuild</code> (or the Spine → Rebuild button). This writes <code>data/knowledge_graph.json</code> and resyncs Neo4j. The API needs a session: sign in with <code>POST /api/auth/login</code> and send the <code>spark_session</code> cookie.</li>
+<li>Build the graph with <code>POST /api/graph/rebuild</code> (or the Spine → Rebuild button). This writes <code>data/knowledge_graph.json</code> and resyncs Neo4j. The API needs a session: sign in with <code>POST /api/auth/login</code> and send the <code>fitgap_session</code> cookie.</li>
 </ol>
 <p><strong>Alternative:</strong> <code>pg_restore</code> a dump made by <code>scripts/db-export.sh</code>.</p>
 <h3 id="m7-7-3-operating">7.3 Operating</h3>
@@ -2314,7 +2314,7 @@ The converted files go to <code>solvay-spark/&lt;cat&gt;/markdown/</code>.</li>
 <li>Check <code>curl localhost:8000/api/health</code>.</li>
 <li>Sign in as <code>ADMIN_USERNAME</code> and create everyone else's account from the <strong>Admin</strong> tab.</li>
 </ol>
-<div class="warn"><span class="label">Who can reach what</span><p>accounts guard the pages and the API; a signed-out <code>/api/*</code> call gets 401 and only <code>/api/health</code> and the login/logout/session routes are exempt. Runs, upload sessions and conversions (single and batch) are owned, but workshop decisions, the corpus, knowledge base, graph (rebuild, Neo4j sync) and Cypher tools are shared by design, as the programme's common knowledge: any signed-in User can use them, including deleting knowledge-base files. The <code>spark_session</code> cookie is <code>HttpOnly</code>, <code>SameSite=Lax</code>, and <strong>not</strong> <code>Secure</code>, so the cookie and passwords travel in clear over plain HTTP. There is no CSRF token, no rate limiting (on sign-in either) and no upload size cap. [I] FastAPI's <code>/docs</code>, <code>/redoc</code> and <code>/openapi.json</code> are left on and, not being under <code>/api/</code>, are not gated. Production relies on a TLS reverse proxy, VPN or allowlist, which lives outside this repository.</p></div>
+<div class="warn"><span class="label">Who can reach what</span><p>accounts guard the pages and the API; a signed-out <code>/api/*</code> call gets 401 and only <code>/api/health</code> and the login/logout/session routes are exempt. Runs, upload sessions and conversions (single and batch) are owned, but workshop decisions, the corpus, knowledge base, graph (rebuild, Neo4j sync) and Cypher tools are shared by design, as the programme's common knowledge: any signed-in User can use them, including deleting knowledge-base files. The <code>fitgap_session</code> cookie is <code>HttpOnly</code>, <code>SameSite=Lax</code>, and <strong>not</strong> <code>Secure</code>, so the cookie and passwords travel in clear over plain HTTP. There is no CSRF token, no rate limiting (on sign-in either) and no upload size cap. [I] FastAPI's <code>/docs</code>, <code>/redoc</code> and <code>/openapi.json</code> are left on and, not being under <code>/api/</code>, are not gated. Production relies on a TLS reverse proxy, VPN or allowlist, which lives outside this repository.</p></div>
 
 </section>
 <section class="phase" id="m9" data-nav-label="Behaviour">
@@ -2324,7 +2324,7 @@ The converted files go to <code>solvay-spark/&lt;cat&gt;/markdown/</code>.</li>
 <ol start="0">
 <li><strong>Sign in and accounts</strong> (§02 §3, §06 §2.1, §3.15):
 <ul>
-<li><code>/login</code> (or <code>/demo/login</code>) posts to <code>/api/auth/login</code>; scrypt-checked against <code>users</code>; success sets the <code>spark_session</code> cookie, a signed token <code>uid|session_version|expires|HMAC-SHA256</code>. A new password or deactivation bumps <code>session_version</code>, which signs that account out everywhere; the gate caches account lookups for 30 s per process.</li>
+<li><code>/login</code> (or <code>/demo/login</code>) posts to <code>/api/auth/login</code>; scrypt-checked against <code>users</code>; success sets the <code>fitgap_session</code> cookie, a signed token <code>uid|session_version|expires|HMAC-SHA256</code>. A new password or deactivation bumps <code>session_version</code>, which signs that account out everywhere; the gate caches account lookups for 30 s per process.</li>
 <li>An account an Admin creates or resets carries <code>must_change_password</code>: right after signing in with the temporary password the sign-in page asks for a new one (which must differ), and until then the server answers every other <code>/api/*</code> call with 403 <code>password_change_required</code> and sends pages back to <code>/login</code>. Existing accounts, the start-up Admin and the load-test seeder's <code>loadtest-*</code> accounts are not flagged.</li>
 <li>Two roles, <code>admin</code> and <code>user</code>. The first Admin comes from <code>ADMIN_USERNAME</code>/<code>ADMIN_PASSWORD</code> at start-up or from the CLI; every other account is created by an Admin (always as <code>user</code>, then promoted if wanted). The last active Admin cannot be demoted or deactivated, and nobody can demote or deactivate themselves.</li>
 <li>Every run is owned. Reviewer, facilitator and decision-maker names come from the account; typed names in the request are ignored. A User sees only their own runs and upload sessions; another's is 404. An Admin's history lists take <code>scope=mine|all</code> (a switch in the account menu); with <code>all</code> they show every owner, but an Admin writes (delete, review, decide, re-score) only their own runs. Runs from before accounts belong to the inactive <code>legacy</code> account until handed over with <code>reassign-legacy</code>. <code>/api/rollout/decisions</code> lists every account's decisions to every signed-in user: they are organisational memory, and each row records who decided it.</li>
@@ -3846,7 +3846,7 @@ Current as of commit <code>fd5a375</code> (2026-10-06). Additions since <code>1d
 <td><code>AUTH_SECRET</code></td>
 <td>then <code>APP_SECRET</code>, then random <code>secrets.token_hex(32)</code> per process, so every restart signs everyone out</td>
 <td><code>backend/auth/sessions.py:22-23</code></td>
-<td>HMAC-SHA256 key for the <code>spark_session</code> cookie, shared by the app and Demo Mode. <code>APP_SECRET</code> is kept only as a fallback so an older installation keeps its sessions</td>
+<td>HMAC-SHA256 key for the <code>fitgap_session</code> cookie, shared by the app and Demo Mode. <code>APP_SECRET</code> is kept only as a fallback so an older installation keeps its sessions</td>
 </tr>
 <tr>
 <td><code>AUTH_SESSION_HOURS</code></td>
@@ -4292,7 +4292,7 @@ Current as of commit <code>fd5a375</code> (2026-10-06). Additions since <code>1d
 <p><strong>Security notes</strong> (<code>docs/deployment.md:104-111</code>):</p>
 <ul>
 <li>Accounts guard the pages and the API. A request to <code>/api/*</code> without a valid session gets <code>401 {&quot;detail&quot;: &quot;Sign in first.&quot;}</code>; only <code>/api/health</code> and the <code>login</code>/<code>logout</code>/<code>session</code> routes under <code>/api/auth</code>, <code>/api/app</code> and <code>/api/demo</code> are exempt (<code>backend/auth/middleware.py:35-41,111-117</code>).</li>
-<li>The cookie <code>spark_session</code> is <code>HttpOnly</code>, <code>SameSite=Lax</code>, path <code>/</code>, and <strong>not</strong> <code>Secure</code> (<code>backend/auth/routes.py:45-46</code>). Cookie and passwords travel in clear over plain HTTP, so put a TLS reverse proxy, VPN or allowlist in front, or set <code>APP_PORT=127.0.0.1:8000</code> (<code>compose.yml:30-31</code>).</li>
+<li>The cookie <code>fitgap_session</code> is <code>HttpOnly</code>, <code>SameSite=Lax</code>, path <code>/</code>, and <strong>not</strong> <code>Secure</code> (<code>backend/auth/routes.py:45-46</code>). Cookie and passwords travel in clear over plain HTTP, so put a TLS reverse proxy, VPN or allowlist in front, or set <code>APP_PORT=127.0.0.1:8000</code> (<code>compose.yml:30-31</code>).</li>
 <li>Set <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code> and <code>AUTH_SECRET</code> before the first start; then change the Admin password from the account menu.</li>
 <li>Postgres, Ollama, Neo4j and Hindsight publish no ports.</li>
 <li>Questions and excerpts are sent to Anthropic.</li>
@@ -4381,7 +4381,7 @@ Current as of commit <code>fd5a375</code> (2026-10-06). Additions since <code>1d
 </table></div>
 <p>[F] Each trace a request opens is tagged with the signed-in username, set by the auth middleware through the context variable <code>tracing.USER</code> (<code>backend/core/tracing.py:376-382,402</code>; <code>middleware.py:107-108</code>).</p>
 <h4 id="d01-7-8-load-tests-loadtest">7.8 Load tests (<code>loadtest/</code>)</h4>
-<p>[F] Locust drives the app over HTTP and signs in like the browser, keeping the <code>spark_session</code> cookie (<code>loadtest/README.md:1-12</code>). Files: <code>locustfile.py</code> (simulated users), <code>sse.py</code> (times an SSE endpoint to its <code>done</code> event), <code>seed_users.py</code> (creates accounts through <code>/api/admin/users</code>; stdlib only), <code>mock_anthropic.py</code> (a FastAPI stand-in answering <code>POST /v1/messages</code>).</p>
+<p>[F] Locust drives the app over HTTP and signs in like the browser, keeping the <code>fitgap_session</code> cookie (<code>loadtest/README.md:1-12</code>). Files: <code>locustfile.py</code> (simulated users), <code>sse.py</code> (times an SSE endpoint to its <code>done</code> event), <code>seed_users.py</code> (creates accounts through <code>/api/admin/users</code>; stdlib only), <code>mock_anthropic.py</code> (a FastAPI stand-in answering <code>POST /v1/messages</code>).</p>
 <p>Rules enforced in code:</p>
 <ul>
 <li>Only <code>loadtest-*</code> accounts. <code>PREFIX = &quot;loadtest-&quot;</code> is fixed; Locust exits if <code>LOADTEST_USERNAME</code> is not a test account, and a user stops if its account is not one (<code>loadtest/locustfile.py:38-39,77-87,110-111</code>).</li>
@@ -4602,7 +4602,7 @@ INSERT INTO users (username, password_hash, role, active)
 <h4 id="d02-3b-session-cookie-backend-auth-sessions-py-fact-throughout">3b. Session cookie (<code>backend/auth/sessions.py</code>) — FACT throughout</h4>
 <ul>
 <li>Env: <code>AUTH_SECRET</code> (falls back to <code>APP_SECRET</code>, then <code>secrets.token_hex(32)</code> per process → restart signs everyone out); <code>AUTH_SESSION_HOURS</code> (falls back to <code>APP_SESSION_HOURS</code>, default 12; <code>int(float(h)*3600)</code> seconds) (sessions.py:22-25).</li>
-<li>Cookie <code>spark_session</code>, shared by the application and Demo Mode (sessions.py:9, 26). <code>LOGIN_PATH = &quot;/login&quot;</code> (27).</li>
+<li>Cookie <code>fitgap_session</code>, shared by the application and Demo Mode (sessions.py:9, 26). <code>LOGIN_PATH = &quot;/login&quot;</code> (27).</li>
 <li>Token <code>&quot;{uid}|{session_version}|{expires_epoch_int}|{hexsig}&quot;</code>, <code>sig = HMAC-SHA256(SECRET, f&quot;spark|{uid}|{version}|{expires}&quot;)</code> (sessions.py:30-39). <code>read_token</code>: exactly 4 <code>|</code>-parts, ints, <code>hmac.compare_digest</code>, reject if <code>expires &lt; now</code>; returns <code>(uid, version)</code> (42-56). No server-side session table: revocation works by comparing <code>version</code> with <code>users.session_version</code> on each request (§3c).</li>
 <li>Cookie set on login and password change: <code>max_age=SESSION_SECONDS, httponly=True, samesite=&quot;lax&quot;, path=&quot;/&quot;</code>; no <code>secure</code> flag (auth/routes.py:45-46, 83-84).</li>
 <li><code>safe_next(target, default=&quot;/&quot;)</code>: only paths starting <code>/</code>, not <code>//</code>, no <code>\</code>, not starting with <code>/login</code> or <code>/demo/login</code>; else default (sessions.py:59-67).</li>
@@ -4610,7 +4610,7 @@ INSERT INTO users (username, password_hash, role, active)
 <h4 id="d02-3c-request-gate-backend-auth-middleware-py-fact-throughout">3c. Request gate (<code>backend/auth/middleware.py</code>) — FACT throughout</h4>
 <p>For every HTTP request <code>RequireUser</code> (middleware.py:95-129):</p>
 <ol>
-<li>Reads <code>spark_session</code> from the raw <code>cookie</code> header (quotes stripped) (85-92).</li>
+<li>Reads <code>fitgap_session</code> from the raw <code>cookie</code> header (quotes stripped) (85-92).</li>
 <li><code>resolve(token)</code> on a worker thread (<code>anyio.to_thread.run_sync</code>): <code>read_token</code>, then <code>_load(uid)</code> → <code>store.get_user</code>, cached per uid for <code>CACHE_SECONDS = 30</code> (43, 57-69); an active user also gets <code>touch_seen</code>. Returns None unless the user exists, is <code>active</code>, and <code>session_version</code> matches the token (72-82).</li>
 <li>Stores the user dict (or None) in <code>scope[&quot;state&quot;][&quot;user&quot;]</code> (read as <code>request.state.user</code>), and sets <code>tracing.USER</code> to the username (106-108).</li>
 <li>Signed out + path starts <code>/api/</code> + path not in <code>EXEMPT</code> → <strong>401</strong> JSON <code>{&quot;detail&quot;:&quot;Sign in first.&quot;}</code> (111-117). <code>EXEMPT</code> = <code>/api/health</code>, and login/logout/session under <code>/api/auth</code>, <code>/api/app</code>, <code>/api/demo</code> (35-41).
@@ -4713,7 +4713,7 @@ INSERT INTO users (username, password_hash, role, active)
 <td><code>/api/auth/login</code> (+ aliases <code>/api/app/login</code>, <code>/api/demo/login</code>)</td>
 <td>Open</td>
 <td>JSON <code>Login{username:str,password:str}</code></td>
-<td>200 <code>{id,user,username,role,must_change_password}</code> + Set-Cookie <code>spark_session</code>; 401 <code>{&quot;detail&quot;:&quot;Incorrect username or password.&quot;}</code></td>
+<td>200 <code>{id,user,username,role,must_change_password}</code> + Set-Cookie <code>fitgap_session</code>; 401 <code>{&quot;detail&quot;:&quot;Incorrect username or password.&quot;}</code></td>
 <td><code>authenticate</code>; activity <code>login</code> / <code>login_failed</code></td>
 <td>auth/routes.py:35, 66-69</td>
 </tr>
@@ -9783,7 +9783,7 @@ None of the backend tests require a live Anthropic key or Ollama (all stub them 
 <tbody>
 <tr>
 <td><code>locustfile.py</code></td>
-<td>Simulated users; signs in through POST /api/auth/login and keeps the <code>spark_session</code> cookie</td>
+<td>Simulated users; signs in through POST /api/auth/login and keeps the <code>fitgap_session</code> cookie</td>
 </tr>
 <tr>
 <td><code>sse.py</code></td>

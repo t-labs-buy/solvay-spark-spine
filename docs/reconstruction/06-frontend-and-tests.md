@@ -437,7 +437,7 @@ Separate from the app's dependencies: own venv `.venv-loadtest`, `locust>=2.32` 
 
 | File | What it is |
 |---|---|
-| `locustfile.py` | Simulated users; signs in through POST /api/auth/login and keeps the `spark_session` cookie |
+| `locustfile.py` | Simulated users; signs in through POST /api/auth/login and keeps the `fitgap_session` cookie |
 | `sse.py` | `post_stream()` times a streamed endpoint: reports `<name> headers`, `<name> ttfe` (first event) and `<name> total` (to `done`); an `error` event, a missing `done` or a non-200 is a failure (FACT sse.py:1-89) |
 | `seed_users.py` | Signs in as the real admin (`ADMIN_USERNAME`/`ADMIN_PASSWORD`), lists /api/admin/users, creates or resets/reactivates `loadtest-01..N` (role user) and, with `--admin`, `loadtest-admin` (role admin), all with `LOADTEST_PASSWORD`; touches only `loadtest-*`; stdlib only (FACT seed_users.py:1-15,42-80) |
 | `mock_anthropic.py` | FastAPI stand-in for POST /v1/messages (streaming), pace `MOCK_FIRST_TOKEN_MS` 800, `MOCK_TOKENS_PER_SEC` 60, `MOCK_ANSWER_TOKENS` 300; plain text only, so good for Ask, not for agents (FACT mock_anthropic.py:7-34,57) |

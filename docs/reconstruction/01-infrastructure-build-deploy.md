@@ -424,7 +424,7 @@ Storage: embedded pg0 at `~/.pg0` (`docs/running-the-app.md:59`).
 | `AGENT_WEB_DOMAINS` | `sap.com,europa.eu` | `web.py:48-49` | Allow-list |
 | `AGENT_WEB_TIMEOUT` | `90` | `web.py:50` | — |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | none | `backend/auth/store.py:307-308` | The first Admin, created or re-enabled at start-up only when there is no active Admin (§4.3). Ignored once an active Admin exists. Also read by `loadtest/seed_users.py:51` |
-| `AUTH_SECRET` | then `APP_SECRET`, then random `secrets.token_hex(32)` per process, so every restart signs everyone out | `backend/auth/sessions.py:22-23` | HMAC-SHA256 key for the `spark_session` cookie, shared by the app and Demo Mode. `APP_SECRET` is kept only as a fallback so an older installation keeps its sessions |
+| `AUTH_SECRET` | then `APP_SECRET`, then random `secrets.token_hex(32)` per process, so every restart signs everyone out | `backend/auth/sessions.py:22-23` | HMAC-SHA256 key for the `fitgap_session` cookie, shared by the app and Demo Mode. `APP_SECRET` is kept only as a fallback so an older installation keeps its sessions |
 | `AUTH_SESSION_HOURS` | then `APP_SESSION_HOURS`, then `12` | `sessions.py:24-25` | Cookie lifetime and token expiry |
 | `OPENAI_API_KEY` | none | `backend/ingestion/vlm_api.py:63-70` (`key_env`), read at `:93,117` | Optional GPT vision |
 | `OPENAI_VLM_MODEL` | `gpt-5` | `vlm_api.py:68-69`, read at `:89` | — |
@@ -572,7 +572,7 @@ Log in first with `docker login reg.ivolve.cloud`, using a GitLab token with `wr
 
 **Security notes** (`docs/deployment.md:104-111`):
 - Accounts guard the pages and the API. A request to `/api/*` without a valid session gets `401 {"detail": "Sign in first."}`; only `/api/health` and the `login`/`logout`/`session` routes under `/api/auth`, `/api/app` and `/api/demo` are exempt (`backend/auth/middleware.py:35-41,111-117`).
-- The cookie `spark_session` is `HttpOnly`, `SameSite=Lax`, path `/`, and **not** `Secure` (`backend/auth/routes.py:45-46`). Cookie and passwords travel in clear over plain HTTP, so put a TLS reverse proxy, VPN or allowlist in front, or set `APP_PORT=127.0.0.1:8000` (`compose.yml:30-31`).
+- The cookie `fitgap_session` is `HttpOnly`, `SameSite=Lax`, path `/`, and **not** `Secure` (`backend/auth/routes.py:45-46`). Cookie and passwords travel in clear over plain HTTP, so put a TLS reverse proxy, VPN or allowlist in front, or set `APP_PORT=127.0.0.1:8000` (`compose.yml:30-31`).
 - Set `ADMIN_USERNAME`, `ADMIN_PASSWORD` and `AUTH_SECRET` before the first start; then change the Admin password from the account menu.
 - Postgres, Ollama, Neo4j and Hindsight publish no ports.
 - Questions and excerpts are sent to Anthropic.
@@ -633,7 +633,7 @@ The guide warns that scores from different models are not comparable (Opus and S
 [F] Each trace a request opens is tagged with the signed-in username, set by the auth middleware through the context variable `tracing.USER` (`backend/core/tracing.py:376-382,402`; `middleware.py:107-108`).
 
 ### 7.8 Load tests (`loadtest/`)
-[F] Locust drives the app over HTTP and signs in like the browser, keeping the `spark_session` cookie (`loadtest/README.md:1-12`). Files: `locustfile.py` (simulated users), `sse.py` (times an SSE endpoint to its `done` event), `seed_users.py` (creates accounts through `/api/admin/users`; stdlib only), `mock_anthropic.py` (a FastAPI stand-in answering `POST /v1/messages`).
+[F] Locust drives the app over HTTP and signs in like the browser, keeping the `fitgap_session` cookie (`loadtest/README.md:1-12`). Files: `locustfile.py` (simulated users), `sse.py` (times an SSE endpoint to its `done` event), `seed_users.py` (creates accounts through `/api/admin/users`; stdlib only), `mock_anthropic.py` (a FastAPI stand-in answering `POST /v1/messages`).
 
 Rules enforced in code:
 - Only `loadtest-*` accounts. `PREFIX = "loadtest-"` is fixed; Locust exits if `LOADTEST_USERNAME` is not a test account, and a user stops if its account is not one (`loadtest/locustfile.py:38-39,77-87,110-111`).

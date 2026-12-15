@@ -23,7 +23,9 @@ SECRET = (os.environ.get("AUTH_SECRET") or os.environ.get("APP_SECRET")
           or secrets.token_hex(32)).encode()
 SESSION_SECONDS = int(float(os.environ.get("AUTH_SESSION_HOURS")
                             or os.environ.get("APP_SESSION_HOURS") or "12") * 3600)
-COOKIE = "spark_session"
+# Not "spark_session": Spark AI Factory uses that name, and browsers share cookies across ports of one
+# host, so on localhost the two apps signed each other out.
+COOKIE = "fitgap_session"
 LOGIN_PATH = "/login"
 
 

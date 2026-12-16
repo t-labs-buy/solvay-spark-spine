@@ -260,6 +260,26 @@ def test_a_claim_needs_evidence():
         raise AssertionError("the no-evidence guard did not fire")
 
 
+def test_redaction_keeps_a_claim_whose_every_quote_was_discarded():
+    """Such a claim stays, at score 0 with a note; it must not end the run."""
+    answer = Answer(state="supported", claims=[
+        Claim(text="Returns go to the vendor; ask jo@x.com", sources=[src(cid="never-retrieved")])])
+    session = type("S", (), {"retrieved": {}})()
+    final = ev_agent.redacted(ev_agent.finalise(answer, session, {}, 1, 1, 1, 0.0))
+    claim = final.claims[0]
+    assert claim.sources == [] and claim.score == 0.0
+    assert "discarded" in claim.note
+    assert "jo@x.com" not in claim.text
+    assert final.model_dump()["claims"][0]["sources"] == []
+
+
+def test_redaction_may_lengthen_a_quote_past_its_limit():
+    quote = "a@b.co " + "x" * 393
+    answer = Answer(state="supported", claims=[Claim(text="c", sources=[src(quote=quote)])])
+    masked = ev_agent.redacted(answer).claims[0].sources[0].quote
+    assert "a@b.co" not in masked and len(masked) > 400
+
+
 def test_not_in_corpus_needs_no_claim():
     assert Answer(state="not_in_corpus").confidence == 0.0
 
@@ -746,6 +766,13 @@ class _FakeAnthropic:
 
     def __init__(self, *a, **k):
         self.messages = self
+
+    def stream(self, **kwargs):
+        import contextlib
+        import types
+
+        return contextlib.nullcontext(
+            types.SimpleNamespace(get_final_message=lambda: self.create(**kwargs)))
 
     def create(self, **kwargs):
         import types
@@ -1266,6 +1293,125 @@ def test_a_stopped_investigation_makes_no_model_call():
     kinds = [k for k, _ in events]
     assert "answer" not in kinds and "tool_call" not in kinds, kinds
     assert kinds[-1] == "error" and "Stopped" in events[-1][1]["message"]
+
+
+def _cut_off_run(turns, **kw):
+    """Drive a run that is over budget from its first turn. Each turn is
+    (stop_reason, submits): the model's reply, whole or cut off."""
+    import types
+
+    sent = []
+
+    class Fake(_FakeAnthropic):
+        def create(self, **kwargs):
+            sent.append([m for m in kwargs["messages"]])
+            response = super().create(**kwargs)
+            stop_reason, submits = turns[len(sent) - 1]
+            if not submits:
+                response.content = [b for b in response.content if b.type == "text"]
+            return types.SimpleNamespace(content=response.content, usage=response.usage,
+                                         stop_reason=stop_reason)
+
+    real, limit = globals()["_FakeAnthropic"], ev_agent.MAX_TOOL_CALLS
+    globals()["_FakeAnthropic"], ev_agent.MAX_TOOL_CALLS = Fake, 0
+    try:
+        events = _drive("Which middleware carries the Zeta interface?", **kw)
+    finally:
+        globals()["_FakeAnthropic"], ev_agent.MAX_TOOL_CALLS = real, limit
+    return events, sent
+
+
+def test_an_answer_cut_off_over_budget_is_asked_for_once_more_and_shorter():
+    for submits in (True, False):  # cut off inside the call, or before it began
+        events, sent = _cut_off_run([("max_tokens", submits), ("tool_use", True)])
+        answer = next(d for k, d in events if k == "answer")
+        assert answer["answer"].startswith("Nothing in the corpus addresses"), answer
+        assert len(sent) == 2 and "much shorter" in str(sent[1])
+        assert any(k == "note" and "cut off" in d["title"] for k, d in events)
+
+
+def test_an_answer_cut_off_twice_ends_the_run_and_is_not_remembered():
+    seen, restore = _capture_retain()
+    try:
+        events, sent = _cut_off_run([("max_tokens", True)] * 3, memory=True)
+    finally:
+        restore()
+    assert len(sent) == 2
+    answer = next(d for k, d in events if k == "answer")
+    assert answer["answer"].startswith("No answer was produced")
+    assert not seen, "a run that never answered was written to memory as an absence"
+    assert not any(k == "note" and d["kind"] == "retained" for k, d in events)
+
+
+def test_a_long_answer_is_shortened_not_rejected():
+    for text in ("word " * 300, "abcdefghijklmnop " * 110, "a " + "x" * 3000):
+        got = Answer(state="not_in_corpus", answer=text).answer
+        assert len(got) <= 1400 and len(got.split()) <= 121 and got.endswith("\u2026")
+    assert Answer(state="not_in_corpus", answer="Short.").answer == "Short."
+    try:
+        Answer(state="not_in_corpus", answer=["not text"])
+    except ev_agent.pydantic.ValidationError:
+        pass
+    else:
+        raise AssertionError("an answer that is not text was accepted")
+
+
+def test_an_answer_rejected_over_budget_ends_after_two_tries():
+    real = ev_agent.Answer
+    tries = []
+
+    class Picky(real):
+        def __init__(self, **kw):
+            if "No answer was produced" not in kw.get("answer", ""):
+                tries.append(1)
+                real(state="nonsense")  # raises the same error an invalid submission does
+            super().__init__(**kw)
+
+    ev_agent.Answer = Picky
+    try:
+        events, sent = _cut_off_run([("tool_use", True)] * 5)
+    finally:
+        ev_agent.Answer = real
+    assert len(sent) == len(tries) == ev_agent.MAX_LATE_REJECTIONS
+    refused = [d for k, d in events if k == "note" and d["kind"] == "rejected"]
+    assert "Zeta" in refused[0]["detail"]["submitted"]
+    answer = next(d for k, d in events if k == "answer")
+    assert answer["answer"].startswith("No answer was produced")
+
+
+def test_a_run_answers_after_its_last_allowed_search():
+    import types
+
+    asked = []
+
+    class Searcher(_FakeAnthropic):
+        def create(self, **kwargs):
+            asked.append(str(kwargs["messages"][-1]["content"]))
+            response = super().create(**kwargs)
+            if "search budget is exhausted" not in asked[-1]:
+                response.content = [types.SimpleNamespace(
+                    type="tool_use", name="search_corpus", id=f"s{len(asked)}", input={"query": "x"})]
+            return response
+
+    def search(session, **_):
+        session.corpus_searches += 1
+        return {"results": []}
+
+    real, tool = globals()["_FakeAnthropic"], ev_agent.DISPATCH["search_corpus"]
+    globals()["_FakeAnthropic"], ev_agent.DISPATCH["search_corpus"] = Searcher, search
+    try:
+        events = _drive("Which middleware carries the Zeta interface?")
+    finally:
+        globals()["_FakeAnthropic"], ev_agent.DISPATCH["search_corpus"] = real, tool
+    kinds = [k for k, _ in events]
+    assert kinds.count("tool_call") == ev_agent.MAX_SEARCHES, kinds
+    assert any(k == "note" and d["title"] == "Stopped by the search limit" for k, d in events)
+    assert next(d for k, d in events if k == "answer")["answer"].startswith("Nothing in the corpus")
+
+
+def test_a_refused_submission_is_logged_without_contact_details():
+    logged = ev_agent._refused({"answer": "Ask jo@x.com", "claims": "x" * 9000})
+    assert "jo@x.com" not in logged and len(logged) == 4000
 
 
 if __name__ == "__main__":

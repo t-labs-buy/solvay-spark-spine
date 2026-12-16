@@ -106,15 +106,21 @@ class Answer(BaseModel):
     seconds: float = 0.0
     model: str = ""
 
-    @field_validator("answer")
+    @field_validator("answer", mode="before")
     @classmethod
-    def _under_120_words(cls, v: str) -> str:
+    def _under_120_words(cls, v):
+        # Before the length check, not after it: otherwise an answer a little
+        # too long is rejected rather than shortened, and the whole submission
+        # is paid for again.
+        if not isinstance(v, str):
+            return v
         # 80 words was too tight: it pushed the model into compressing prose
         # into abbreviations to fit, which is the opposite of what the answer
         # is for. Truncation here is a backstop, not the intended path -- the
         # prompt asks for at most 120 words.
         words = v.split()
-        return v if len(words) <= 120 else " ".join(words[:120]) + " \u2026"
+        short = v if len(words) <= 120 else " ".join(words[:120]) + " \u2026"
+        return short if len(short) <= 1400 else short[:1398].rsplit(None, 1)[0] + " \u2026"
 
     def model_post_init(self, _ctx) -> None:
         # A state that asserts something needs something to assert it with.

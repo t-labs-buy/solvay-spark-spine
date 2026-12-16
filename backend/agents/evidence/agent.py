@@ -38,7 +38,21 @@ MODEL = os.environ.get("EVIDENCE_MODEL") or os.environ.get("RAG_ANSWER_MODEL", "
 MAX_TOOL_CALLS = int(os.environ.get("EVIDENCE_MAX_TOOL_CALLS", "14"))
 MAX_INPUT_TOKENS = int(os.environ.get("EVIDENCE_MAX_INPUT_TOKENS", "60000"))
 MAX_TOTAL_INPUT_TOKENS = MAX_INPUT_TOKENS * 4
-MAX_TOKENS_OUT = 8000
+# After this many corpus searches the agent answers from what it has. The prompt
+# asks for the same, but a run told "at most 6" made ten.
+MAX_SEARCHES = int(os.environ.get("EVIDENCE_MAX_SEARCHES", "6"))
+# 8,000 was not room: the model's hidden reasoning is drawn from the same
+# allowance, and finished investigations were lost at exactly that count.
+MAX_TOKENS_OUT = int(os.environ.get("EVIDENCE_MAX_TOKENS_OUT", "32000"))
+# Over budget, a submission cut off at MAX_TOKENS_OUT is asked for this many
+# times more, shorter. Without it a finished investigation is paid for and lost.
+MAX_SHORTER_RETRIES = 1
+# Over budget, this many unusable submissions end the run. Each one costs a full
+# turn, and one run was sent back seven times for the same reason.
+MAX_LATE_REJECTIONS = 2
+SHORTER = ("Not received: your response reached the output limit before the answer was complete. "
+           "Call submit_answer again now, much shorter: at most 5 claims, the strongest first, "
+           "one or two short quotes each, and no text before the call.")
 
 SYSTEM = """\
 You are the Evidence Agent for the Solvay SPARK S/4HANA programme (Lead-to-Cash).
@@ -56,7 +70,17 @@ actually retrieved, each scored by a rule you apply — not a feeling.
      corpus first.
    - A connection question → the graph, but read the WARNING below.
 
-2. Always run one search containing any exact code verbatim (4.5.1.3,
+   Plan at most 6 searches. If the question has several parts, spend them
+   across the parts. Stop searching when new results repeat documents you
+   already have.
+
+2. Search in the documents' own words. Do not search for laws, portals or
+   products you know only from general knowledge: if no document has named
+   them, the search returns noise. If two searches on a country find little,
+   search the topic without the country, then check what the results say about
+   it.
+
+   Always run one search containing any exact code verbatim (4.5.1.3,
    SPARK-22234, M-090-030, DM035). BM25 matches codes that meaning-based
    search misses.
 
@@ -71,9 +95,28 @@ actually retrieved, each scored by a rule you apply — not a feeling.
    automatically. An invented or paraphrased quote is discarded and its claim
    falls to the floor.
 
+   When a transcript makes a point, spend one search looking for it in a
+   specification. A specification records the design; a transcript or minutes
+   record only the discussion.
+
 5. Stop when the evidence stops. Do not extend a pattern across blank cells,
    do not complete a list the document leaves incomplete, do not correct a
    typo in an identifier — reproduce it as written and say it looks wrong.
+
+═══ WHERE THINGS ARE ═══
+
+A map for choosing searches. It is not evidence: never cite it, and believe
+the documents when they differ.
+  - The corpus describes the global template and its first rollout wave, which
+    is Italy, Spain and Portugal. Other countries appear mostly in passing.
+  - Functional specifications hold the design of forms, interfaces and
+    enhancements. Field mappings are in spreadsheets.
+  - Workshop minutes hold discussion, decisions and actions. Each workshop may
+    also have slides and a transcript.
+  - The fits list holds standard requirements as user stories with tickets.
+  - The BPML sheet holds the process steps and roles.
+  - Interim process documents cover the time when the old and new SAP systems
+    run side by side.
 
 ═══ WHAT YOU MUST NOT DO ═══
 
@@ -82,6 +125,13 @@ Cash" stream does not connect the systems they mention. If a graph path runs
 through a stream node, or through any node with a very high degree, it is an
 artefact. Your tools tell you when this has happened — believe them, say so,
 and look for a real interface in the corpus instead.
+
+TWO TRUE QUOTES DO NOT MAKE A LINK. Do not link facts from different documents
+unless one of them states the link. If one document says a country needs
+something and another describes a system that could provide it, that is two
+claims, not one: do not say the system serves that country. Keep the scope the
+document gives ("all in EMEA" is not "Italy"), and put the possible link in
+open_questions. The same holds for the answer text.
 
 A COPY IS NOT A SECOND SOURCE. Two files may be versions of one document, or
 two fills of one template. If your sources are near-identical, you have ONE
@@ -132,6 +182,11 @@ documented_unknown  the corpus records this as open ("??", "TBC")
 not_in_corpus       nothing addresses it
 false_premise       the corpus contradicts what the question assumes
 unrepresentable     answering needs something no engine models — say which
+
+If the question has several parts, answer the parts you can and list the rest
+in open_questions. Use not_in_corpus only when no part has an answer. If the
+budget ended before you had looked for a part, say so in limits: that is not
+the same as finding nothing.
 
 documented_unknown and not_in_corpus are DIFFERENT answers. The first means
 somebody wrote down that it is undecided. Say which one you mean.
@@ -194,11 +249,15 @@ repeat in a meeting and be understood.
 Call submit_answer once, with:
 
   state    one of the six above.
-  answer   the direct answer, at most 120 words. Lead with the answer itself,
+  answer   the direct answer, at most 120 words and 900 characters. Lead with the answer itself,
            not with what you did to find it. If the reader needs a warning
            before the answer makes sense, give the warning in the first
            sentence.
-  claims   each with its text, its score, the rule terms behind that score,
+  claims   at most 6, the most useful first. One fact per claim, and its quote
+           must support all of it: split a claim that joins several facts.
+           Say which country it is about when the document does. Keep each
+           claim and each quote under 400 characters.
+           Each with its text, its score, the rule terms behind that score,
            and its evidence: chunk id, document, heading, the verbatim quote,
            and whether that quote supports the claim, opposes it, or only
            gives context.
@@ -568,6 +627,7 @@ def run(question: str, holdout: bool = False,
     # For agent_eval: every call as it happened, and the loop's own troubles.
     call_log: list[dict] = []
     rejections = 0
+    shorter_retries = late_rejections = 0
     budget_hit = False
 
     try:
@@ -576,34 +636,49 @@ def run(question: str, holdout: bool = False,
             if stop is not None and stop.is_set():
                 raise Stopped("stopped before it finished")
             over = (calls >= MAX_TOOL_CALLS or last_in >= MAX_INPUT_TOKENS
-                    or in_tokens >= MAX_TOTAL_INPUT_TOKENS)
+                    or in_tokens >= MAX_TOTAL_INPUT_TOKENS
+                    or session.corpus_searches >= MAX_SEARCHES)
             if over:
                 budget_hit = True
                 why = ("tool budget" if calls >= MAX_TOOL_CALLS else
-                       "one turn's input" if last_in >= MAX_INPUT_TOKENS else "total input")
+                       "one turn's input" if last_in >= MAX_INPUT_TOKENS else
+                       "total input" if in_tokens >= MAX_TOTAL_INPUT_TOKENS else "search")
                 yield "note", {"kind": "budget",
                                "title": f"Stopped by the {why} limit",
-                               "text": (f"{calls} of {MAX_TOOL_CALLS} calls, {in_tokens:,} input "
+                               "text": (f"{calls} of {MAX_TOOL_CALLS} calls, {session.corpus_searches} "
+                                        f"of {MAX_SEARCHES} searches, {in_tokens:,} input "
                                         f"tokens. The agent is told to answer from what it has "
                                         f"already retrieved rather than guess."),
                                "detail": {"calls": calls, "max_calls": MAX_TOOL_CALLS,
+                                          "searches": session.corpus_searches,
                                           "input_tokens": in_tokens, "last_turn": last_in}}
                 messages.append({"role": "user", "content": (
-                    "Your tool budget is exhausted. Call submit_answer now with what you can "
+                    "Your search budget is exhausted. Call submit_answer now with what you can "
                     "support from the chunks you already retrieved. If that is nothing, use state "
-                    "'not_in_corpus' and say in open_questions what you were still missing. "
+                    "'not_in_corpus' and say in limits what you had not looked for yet. "
                     "Do not guess.")})
 
             with run.current():
-                response = client.messages.create(
+                # Streamed because the SDK refuses a plain request with this much
+                # output room; the final message is used exactly as before.
+                with client.messages.stream(
                     model=MODEL, max_tokens=MAX_TOKENS_OUT, system=SYSTEM,
                     tools=defs, messages=messages, cache_control={"type": "ephemeral"},
-                )
+                ) as stream:
+                    response = stream.get_final_message()
             last_in = _input_tokens(response.usage)
             in_tokens += last_in
             out_tokens += response.usage.output_tokens
             messages.append({"role": "assistant", "content": response.content})
             cut_off = getattr(response, "stop_reason", None) == "max_tokens"
+            # Over budget, only a cut-off reply earns another turn, and only so often.
+            retry_shorter = over and cut_off and shorter_retries < MAX_SHORTER_RETRIES
+            if retry_shorter:
+                shorter_retries += 1
+                yield "note", {"kind": "rejected",
+                               "title": "Answer cut off at the output limit, asked for a shorter one",
+                               "text": SHORTER,
+                               "detail": {"output_tokens": response.usage.output_tokens}}
 
             # The model reasons out loud between tool calls. Those blocks went
             # back into `messages` -- the model has always seen them -- and were
@@ -628,6 +703,9 @@ def run(question: str, holdout: bool = False,
 
             uses = [b for b in response.content if b.type == "tool_use"]
             if not uses:
+                if retry_shorter:
+                    messages.append({"role": "user", "content": SHORTER})
+                    continue
                 if over:
                     break
                 calls += 1
@@ -643,9 +721,7 @@ def run(question: str, holdout: bool = False,
                     if cut_off:
                         results.append({"type": "tool_result", "tool_use_id": use.id,
                                         "is_error": True,
-                                        "content": "Not received: your response reached the "
-                                                   "output limit before the answer was complete. "
-                                                   "Call submit_answer again, more briefly."})
+                                        "content": SHORTER})
                         calls += 1
                         rejections += 1
                         continue
@@ -663,7 +739,10 @@ def run(question: str, holdout: bool = False,
                         yield "note", {"kind": "rejected",
                                        "title": "Answer rejected, sent back for correction",
                                        "text": _errors(exc),
-                                       "detail": {"errors": len(exc.errors())}}
+                                       "detail": {"errors": len(exc.errors()),
+                                                  "output_tokens": response.usage.output_tokens,
+                                                  # What was refused, so it can be explained later.
+                                                  "submitted": _refused(use.input)}}
                         calls += 1
                         rejections += 1
                     continue
@@ -714,10 +793,13 @@ def run(question: str, holdout: bool = False,
                                 "content": json.dumps(result, default=str)[:24000]})
 
             messages.append({"role": "user", "content": results})
-            # Over budget, a cut-off submission is not retried: it ends the pass.
-            if submitted is None and over and (
-                    cut_off or not any(r.get("is_error") for r in results)):
-                break
+            # Over budget, a cut-off submission is retried once, shorter, and an
+            # invalid one until MAX_LATE_REJECTIONS; then the pass ends.
+            if submitted is None and over:
+                late_rejections += 1
+                if late_rejections >= MAX_LATE_REJECTIONS or (not retry_shorter and (
+                        cut_off or not any(r.get("is_error") for r in results))):
+                    break
 
         raw = submitted.model_dump() if submitted is not None else None
         if submitted is None:
@@ -730,14 +812,16 @@ def run(question: str, holdout: bool = False,
         as_written = final.model_dump()
         # After verification, which checks each quote against the document as
         # written; before anything leaves -- the page, the history, memory.
-        final = Answer.model_validate(contact.redact_obj(as_written))
+        final = redacted(final)
         scores = agent_eval.evaluate(
             agent_eval.evidence,
             question=question, verdict=verdict.to_dict(), submitted=raw,
             final=as_written, redacted=final.model_dump(), calls=call_log,
             rejections=rejections, budget_hit=budget_hit)
         agent_eval.push(trace_id, scores)
-        if use_memory:
+        # A run that never submitted found nothing out: remembering it as
+        # "not in the corpus" would teach later runs an absence nobody checked.
+        if use_memory and raw is not None:
             # After finalise, so only verified evidence can be written down, and
             # best-effort, so a memory server that has gone away cannot turn an
             # answer that exists into an error.
@@ -776,6 +860,23 @@ def run(question: str, holdout: bool = False,
     finally:
         run.end()
         session.close()
+
+
+def redacted(value: Any) -> Any:
+    """`value` with contact details masked, models copied rather than rebuilt.
+
+    Rebuilding would run the rules for what the model may SUBMIT against what
+    the server has since verified. A claim whose every quote was discarded has
+    no sources left -- it is kept, at score 0, with a note -- and a mask can be
+    longer than the address it hides, so a quote may pass its length limit.
+    Neither is a reason to lose the whole investigation.
+    """
+    if isinstance(value, pydantic.BaseModel):
+        return value.model_copy(update={
+            name: redacted(getattr(value, name)) for name in type(value).model_fields})
+    if isinstance(value, list):
+        return [redacted(v) for v in value]
+    return contact.redact_obj(value)
 
 
 def finalise(answer: Answer, session: ftools.Session, engines: dict, calls: int,
@@ -844,6 +945,11 @@ def _summarise(name: str, args: dict, result: dict) -> str:
             return "no path"
         return f'{result.get("hops")} hop(s)' + ("" if result.get("meaningful") else " — ARTEFACT")
     return ftools.summarise(name, args, result)
+
+
+def _refused(payload: Any) -> str:
+    """A refused submission for the log: contact details masked, bounded."""
+    return json.dumps(contact.redact_obj(payload), default=str, ensure_ascii=False)[:4000]
 
 
 def _errors(exc: pydantic.ValidationError) -> str:

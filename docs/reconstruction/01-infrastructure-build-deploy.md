@@ -401,6 +401,8 @@ Storage: embedded pg0 at `~/.pg0` (`docs/running-the-app.md:59`).
 | `EVIDENCE_MODEL` | then `RAG_ANSWER_MODEL`, then `claude-opus-5` | `backend/agents/evidence/agent.py:35` | Evidence Agent |
 | `EVIDENCE_MAX_TOOL_CALLS` | `14` | `evidence/agent.py:36` | — |
 | `EVIDENCE_MAX_INPUT_TOKENS` | `60000` | `evidence/agent.py:37` | — |
+| `EVIDENCE_MAX_SEARCHES` | `6` | `evidence/agent.py` | Corpus searches before the agent must answer |
+| `EVIDENCE_MAX_TOKENS_OUT` | `32000` | `evidence/agent.py` | Output room per turn, including hidden reasoning |
 | `EVIDENCE_HISTORY_LIMIT` | `200` | `backend/agents/evidence/store.py:294` | Run retention |
 | `EVIDENCE_DUPLICATE_AT` | `0.93` | `backend/agents/evidence/independence.py:31` | Centroid-cosine near-duplicate threshold |
 | `EVIDENCE_HUB_DEGREE` | `40` | `backend/agents/evidence/paths.py:31` | Graph hub cut-off |

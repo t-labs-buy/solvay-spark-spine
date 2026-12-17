@@ -22,6 +22,7 @@ guardrails and the same history entry. Its owner is the service account.
 | `POST /a2a/fitgap` | token with scope `fitgap` | The Fit-Gap Copilot: JSON-RPC 2.0, A2A 1.0 (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `SubscribeToTask`, `ListTasks`). The 0.3 names (`message/send`, `message/stream`, `tasks/get`, `tasks/cancel`) also work |
 | `GET /.well-known/agent-card.json`, `POST /a2a` | as above | The Copilot's first address, from when it was the only agent. Both still work for callers set up against them; this card points at `/a2a`. The two endpoints share one task store |
 | `GET /a2a/evidence/.well-known/agent-card.json` | none | The Evidence Agent's card |
+| `GET /.well-known/ai-catalog.json` | none | The list of the agents that are switched on, in the AI Catalog format (ai-catalog.io, 0.9, a draft), each pointing at its card. A system that knows only our domain finds the agents here; 404 while both are off |
 | `POST /a2a/evidence` | token with scope `evidence` | The Evidence Agent, with the same methods |
 
 Both cards list their endpoint for 1.0 and for 0.3, so clients of either version can read

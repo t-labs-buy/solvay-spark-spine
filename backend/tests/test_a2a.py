@@ -782,6 +782,31 @@ def test_each_agent_has_its_own_switch() -> None:
         os.environ["A2A_EVIDENCE_ENABLED"] = saved
 
 
+def test_the_catalogue_lists_the_live_agents() -> None:
+    """/.well-known/ai-catalog.json: where another system finds our agents."""
+    r = client().get("/.well-known/ai-catalog.json")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("application/ai-catalog+json"), r.headers
+    doc = r.json()
+    assert doc["specVersion"] == "0.9" and doc["host"]["displayName"], doc
+    got = {e["identifier"]: e for e in doc["entries"]}
+    assert set(got) == {"urn:air:spark.example.com:fitgap", "urn:air:spark.example.com:evidence"}, got
+    for name, e in ((i.rsplit(":", 1)[-1], e) for i, e in got.items()):
+        assert e["type"] == "application/a2a-agent-card+json"
+        assert e["url"] == f"https://spark.example.com/a2a/{name}/.well-known/agent-card.json"
+        card = client().get(urlsplit(e["url"]).path).json()
+        assert e["displayName"] == card["name"] and e["version"] == card["version"], e
+    saved = {k: os.environ[k] for k in ("A2A_ENABLED", "A2A_EVIDENCE_ENABLED")}
+    try:
+        os.environ["A2A_EVIDENCE_ENABLED"] = ""
+        left = client().get("/.well-known/ai-catalog.json").json()["entries"]
+        assert [e["displayName"] for e in left] == ["Fit-Gap Copilot"], left
+        os.environ["A2A_ENABLED"] = ""
+        assert client().get("/.well-known/ai-catalog.json").status_code == 404
+    finally:
+        os.environ.update(saved)
+
+
 def test_redaction_across_chunk_boundaries() -> None:
     from backend.agents.guardrails.middleware import RedactContactDetails
 
@@ -832,6 +857,7 @@ TESTS = [
     test_a_question_becomes_one_investigation,
     test_evidence_refusals_and_failures,
     test_each_agent_has_its_own_switch,
+    test_the_catalogue_lists_the_live_agents,
     test_redaction_across_chunk_boundaries,
 ]
 

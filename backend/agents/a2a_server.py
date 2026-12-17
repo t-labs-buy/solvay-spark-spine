@@ -8,6 +8,7 @@ front of them.
   GET  /a2a/evidence/.well-known/agent-card.json   the Evidence Agent's card
   POST /a2a/evidence                               the Evidence Agent
   POST /a2a/token                                  a token for a connection key
+  GET  /.well-known/ai-catalog.json                the list of the agents above
 
 Each agent has its own switch (backend/integrations/inbound.py) and shares the
 rest: the public URL, the account calls run as, and the connection keys
@@ -23,7 +24,7 @@ import asyncio
 import base64
 import logging
 import threading
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -141,11 +142,55 @@ async def token(request: Request) -> JSONResponse:
     return _no_store(body)
 
 
+# --- the catalogue ----------------------------------------------------------------
+
+CATALOG_PATH = "/.well-known/ai-catalog.json"
+
+
+def build_catalog() -> dict | None:
+    """The live agents in the AI Catalog format (ai-catalog.io, version 0.9, a
+    draft), so that a system knowing only our domain can find them. Public,
+    like the cards it points at; None while no agent is live."""
+    from backend.integrations import inbound
+
+    base = inbound.get("public_url").rstrip("/")
+    host = urlsplit(base).hostname or ""
+    live = live_agents()
+    entries, owner = [], ""
+    for name, mod in agents().items():
+        if name not in live:
+            continue
+        card = mod.build_card()
+        owner = card.provider.organization
+        entries.append({
+            "identifier": f"urn:air:{host}:{name}",
+            "displayName": card.name,
+            "type": "application/a2a-agent-card+json",
+            "url": f"{base}{mod.CARD_PATH}",
+            "description": card.description,
+            "version": card.version,
+            "tags": [t for s in card.skills for t in s.tags],
+            "representativeQueries": [q for s in card.skills for q in s.examples][:5],
+        })
+    if not entries:
+        return None
+    return {"specVersion": "0.9", "host": {"displayName": owner, "identifier": host}, "entries": entries}
+
+
+async def catalog() -> JSONResponse:
+    body = await asyncio.to_thread(build_catalog)
+    if body is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return JSONResponse(body, media_type="application/ai-catalog+json",
+                        headers={"Cache-Control": "public, max-age=60"})
+
+
 def install(app) -> None:
-    """Called once by app.py: the gate, the token route, and the routes of
+    """Called once by app.py: the gate, the token and catalogue routes, and the routes of
     every agent already live."""
     app.add_middleware(Gate, fastapi_app=app)
     app.add_api_route(A2A_TOKEN_PATH, token, methods=["POST"], include_in_schema=False)
+    app.add_api_route(CATALOG_PATH, catalog, methods=["GET"], include_in_schema=False)
     for name, mod in agents().items():
         if mod.enabled():
             ensure(name, app)
